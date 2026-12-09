@@ -821,10 +821,16 @@ fn has_browser_window(cx: &App) -> bool {
 }
 
 /// Start location for a new window opened from an IPC launch when no existing window took it:
-/// `None` restores the session (or startup pages) when no browser window is open and no target
-/// was given, so reopening the app from background mode behaves like a fresh start.
+/// `None` restores the session (or startup pages) when no browser window is open and no specific
+/// target was given (empty launch or Win+E's `shell:MyComputerFolder`, issue #1516), so reopening
+/// the app from background mode preserves saved tabs.
 fn launch_window_start(msg: &str, has_browser_window: bool, loc: Location) -> Option<Location> {
-    if msg.trim().is_empty() && !has_browser_window { None } else { Some(loc) }
+    let trimmed = msg.trim();
+    if !has_browser_window && (trimmed.is_empty() || trimmed.eq_ignore_ascii_case("shell:MyComputerFolder")) {
+        None
+    } else {
+        Some(loc)
+    }
 }
 
 pub fn route_ipc(msg: String, cx: &mut App) {
@@ -8590,6 +8596,9 @@ mod launch_tests {
         use super::launch_window_start;
         assert_eq!(launch_window_start("", false, Location::Home), None);
         assert_eq!(launch_window_start("  ", false, Location::Home), None);
+        assert_eq!(launch_window_start("shell:MyComputerFolder", false, Location::Home), None);
+        assert_eq!(launch_window_start("SHELL:MYCOMPUTERFOLDER", false, Location::Home), None);
+        assert_eq!(launch_window_start("shell:MyComputerFolder", true, Location::Home), Some(Location::Home));
         assert_eq!(launch_window_start("", true, Location::Home), Some(Location::Home));
         let docs = Location::Path(PathBuf::from(r"C:\Docs"));
         assert_eq!(launch_window_start(r"C:\Docs", false, docs.clone()), Some(docs.clone()));
