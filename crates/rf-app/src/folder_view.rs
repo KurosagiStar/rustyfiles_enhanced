@@ -3683,7 +3683,7 @@ fn known_kind(p: &std::path::Path) -> Option<KnownKind> {
 }
 
 impl FolderView {
-    /// Adaptive layout: a folder of mostly pictures and videos opens as a grid.
+    /// Adaptive layout: a folder of mostly pictures and videos opens as a grid (including small folders of 1–3 media files, #1508).
     fn apply_adaptive(&mut self) {
         if !self.adaptive_pending {
             return;
@@ -3694,7 +3694,7 @@ impl FolderView {
             .iter()
             .filter(|e| matches!(icons::category(e), icons::Category::Image | icons::Category::Video))
             .count();
-        if files.len() >= 4 && media * 2 >= files.len() {
+        if is_adaptive_media_folder(files.len(), media) {
             self.view_mode = ViewMode::Grid;
             self.grid_style = GridStyle::Tiles;
         }
@@ -9351,6 +9351,29 @@ mod gutter_tests {
             assert!(g >= last, "{w}");
             last = g;
         }
+    }
+}
+
+/// Whether Adaptive layout should switch a folder with `file_count` files (`media_count` photos/videos) to Grid (#1508).
+const fn is_adaptive_media_folder(file_count: usize, media_count: usize) -> bool {
+    media_count > 0 && media_count * 2 >= file_count
+}
+
+#[cfg(test)]
+mod adaptive_tests {
+    use super::is_adaptive_media_folder;
+
+    #[test]
+    fn small_and_majority_media_folders_use_grid() {
+        assert!(!is_adaptive_media_folder(0, 0));
+        assert!(!is_adaptive_media_folder(3, 0));
+        assert!(!is_adaptive_media_folder(3, 1));
+        assert!(is_adaptive_media_folder(1, 1));
+        assert!(is_adaptive_media_folder(2, 2));
+        assert!(is_adaptive_media_folder(3, 2));
+        assert!(is_adaptive_media_folder(3, 3));
+        assert!(is_adaptive_media_folder(10, 5));
+        assert!(!is_adaptive_media_folder(10, 4));
     }
 }
 
