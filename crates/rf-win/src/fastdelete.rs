@@ -14,11 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::fileops::Tracker;
-
-fn is_reparse(m: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    m.file_attributes() & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
-}
+use crate::is_reparse_meta as is_reparse;
 
 /// A link's own directory bit: std reports junctions and folder symlinks as `is_dir() == false`
 /// (they are "symlinks"), but they must be removed with RemoveDirectory.

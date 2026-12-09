@@ -53,12 +53,12 @@ impl Location {
         let (mut query, mut root) = (None, None);
         for part in rest.split('&') {
             let (k, v) = part.split_once('=').unwrap_or((part, ""));
-            let v = percent_decode(v);
+            let v = crate::percent_decode(v, true);
             match k.to_ascii_lowercase().as_str() {
                 "query" => query = Some(v),
                 "crumb" if root.is_none() => {
                     if let Some(loc) = v.get(..9).filter(|p| p.eq_ignore_ascii_case("location:")).map(|_| &v[9..]) {
-                        root = Some(PathBuf::from(percent_decode(loc)));
+                        root = Some(PathBuf::from(crate::percent_decode(loc, true)));
                     }
                 }
                 _ => {}
@@ -492,40 +492,6 @@ mod clean_tests {
         assert_eq!(c("C:/Fotoğraflar/Tatil"), "C:|Fotoğraflar|Tatil");
         assert_eq!(c("klasör/alt"), "klasör|alt");
     }
-}
-
-/// `%XX` escapes (and `+` for a space, as search links write queries) to text; invalid escapes
-/// stay as they are.
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'%' if i + 2 < b.len() => {
-                let hex = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok());
-                match hex {
-                    Some(v) => {
-                        out.push(v);
-                        i += 3;
-                    }
-                    None => {
-                        out.push(b'%');
-                        i += 1;
-                    }
-                }
-            }
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            c => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]

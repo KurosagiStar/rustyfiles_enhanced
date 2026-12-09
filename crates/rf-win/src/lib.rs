@@ -188,3 +188,14 @@ pub fn process_age_ms() -> u64 {
         t(now).saturating_sub(t(created)) / 10_000
     }
 }
+
+/// Whether `m` carries `FILE_ATTRIBUTE_REPARSE_POINT` (symlink, junction, mount point).
+pub(crate) fn is_reparse_meta(m: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    m.file_attributes() & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+}
+
+/// Whether `p` is a link or junction (or unreadable metadata, treated conservatively as reparse).
+pub(crate) fn is_reparse_path(p: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(p).map_or(true, |m| is_reparse_meta(&m))
+}

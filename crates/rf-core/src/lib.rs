@@ -58,5 +58,35 @@ pub fn read_config(path: &std::path::Path) -> std::io::Result<String> {
     Err(last.unwrap_or_else(|| std::io::Error::other("read failed")))
 }
 pub mod desktop;
+
+/// Decodes `%XX` hex escapes to UTF-8 text (leaving malformed escapes verbatim).
+/// When `plus_as_space` is true, `+` becomes `' '` (query-string style, e.g. `search-ms:`).
+pub fn percent_decode(s: &str, plus_as_space: bool) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' if i + 2 < b.len() => {
+                if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                    out.push(v);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b'+' if plus_as_space => {
+                out.push(b' ');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
 pub mod textload;
 pub mod wintags;

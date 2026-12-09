@@ -157,12 +157,7 @@ fn now_filetime() -> u64 {
     ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64
 }
 
-/// Whether `p` is a link or junction (a reparse point), not a plain folder.
-fn is_reparse(p: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    std::fs::symlink_metadata(p).map_or(true, |m| m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
-}
+use crate::is_reparse_path as is_reparse;
 
 /// Whether a bin folder's owner (`owner`, a SID string) is the user it belongs to (`user`), the system or the Administrators group:
 /// what Windows sets. An unknown owner is refused.

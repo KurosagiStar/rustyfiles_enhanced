@@ -89,24 +89,6 @@ fn attr(tag: &str, name: &str) -> Option<String> {
     Some(tag[at..end].to_string())
 }
 
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or(""), 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 fn percent_encode_path(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -127,10 +109,10 @@ fn percent_encode_path(s: &str) -> String {
 fn target_of(href: &str) -> String {
     let h = href.trim();
     match h.strip_prefix("file:///").or_else(|| h.strip_prefix("FILE:///")) {
-        Some(rest) => percent_decode(rest).replace('/', "\\"),
+        Some(rest) => rf_core::percent_decode(rest, false).replace('/', "\\"),
         None => match h.strip_prefix("file://") {
             // a share: file://server/share
-            Some(rest) => format!("\\\\{}", percent_decode(rest).replace('/', "\\")),
+            Some(rest) => format!("\\\\{}", rf_core::percent_decode(rest, false).replace('/', "\\")),
             None => h.to_string(),
         },
     }

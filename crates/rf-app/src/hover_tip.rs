@@ -12,6 +12,7 @@ use rf_win::dock::layout::Rect;
 use rf_win::dock::panel as geo;
 use rf_win::git::FileState;
 
+use crate::popup_host::{self, Made, PopupMachine, PopupSpec, PopupStep};
 use crate::theme::{self, Palette};
 
 /// How long the pointer must rest on an item before the card opens: the same second the toolkit tooltip waits (upstream 1bc04a08),
@@ -53,6 +54,7 @@ impl<K> Default for HoverTipMachine<K> {
 }
 
 impl<K: Clone + PartialEq> HoverTipMachine<K> {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -161,6 +163,35 @@ impl<K: Clone + PartialEq> HoverTipMachine<K> {
     }
 }
 
+impl<K: Clone + PartialEq + 'static> PopupMachine for HoverTipMachine<K> {
+    type Key = K;
+    type Input = TipInput<K>;
+
+    fn shown(&self) -> Option<&K> {
+        self.shown()
+    }
+    fn input(&mut self, now_ms: u64, input: Self::Input) -> PopupStep<K> {
+        map_step(self.input(now_ms, input))
+    }
+    fn tick(&mut self, now_ms: u64) -> PopupStep<K> {
+        map_step(self.tick(now_ms))
+    }
+    fn dismiss(&mut self) -> PopupStep<K> {
+        map_step(self.dismiss())
+    }
+    fn deadline(&self) -> Option<u64> {
+        self.deadline()
+    }
+}
+
+fn map_step<K>(out: TipOutput<K>) -> PopupStep<K> {
+    match out {
+        TipOutput::Nothing => PopupStep::Nothing,
+        TipOutput::Show(k) => PopupStep::Show(k),
+        TipOutput::Hide => PopupStep::Hide,
+    }
+}
+
 /// Logical size `(width, height)` for `item_tip_card` plus card padding and border.
 pub fn estimate_card_size(title: &str, rows: &[(&'static str, String)], has_git: bool) -> (f32, f32) {
     let longest_row = rows.iter().map(|(l, v)| l.chars().count() + v.chars().count() + 4).max().unwrap_or(0);
@@ -210,165 +241,85 @@ pub struct ItemTipData {
     pub display: Option<DisplayId>,
 }
 
-struct Made {
-    handle: WindowHandle<HoverTipView>,
-    hwnd: isize,
-}
-
-struct HoverTipHost {
-    machine: HoverTipMachine<ItemTipKey>,
+#[derive(Default)]
+struct HoverTipSpec {
     anchor: Option<(ItemTipKey, ItemTipData)>,
     shown_data: Option<ItemTipData>,
-    made: Option<Made>,
-    t0: Instant,
-    timer: Option<Task<()>>,
-    looker: Option<Task<()>>,
-    shown: bool,
-    generation: u64,
 }
 
-impl Global for HoverTipHost {}
+impl PopupSpec for HoverTipSpec {
+    type Machine = HoverTipMachine<ItemTipKey>;
+    type View = HoverTipView;
 
-fn host_g(cx: &mut App) -> &mut HoverTipHost {
-    if !cx.has_global::<HoverTipHost>() {
-        cx.set_global(HoverTipHost {
-            machine: HoverTipMachine::new(),
-            anchor: None,
-            shown_data: None,
-            made: None,
-            t0: Instant::now(),
-            timer: None,
-            looker: None,
-            shown: false,
-            generation: 0,
-        });
+    fn show_now(key: ItemTipKey, _started: Instant, cx: &mut App) {
+        show_now(key, false, cx);
     }
-    cx.global_mut::<HoverTipHost>()
+
+    fn on_hide_begin(state: &mut Self) {
+        state.shown_data = None;
+    }
+
+    fn on_hidden(view: &mut Self::View, _window: &mut Window, cx: &mut Context<Self::View>) {
+        view.on_hidden(cx);
+    }
 }
 
 pub fn hover(anchor: Option<(ItemTipKey, ItemTipData)>, cx: &mut App) {
     let input = match anchor {
         Some((key, data)) => {
-            host_g(cx).anchor = Some((key.clone(), data));
+            popup_host::host_mut::<HoverTipSpec>(cx).state.anchor = Some((key.clone(), data));
             TipInput::Item(Some(key))
         }
         None => TipInput::Item(None),
     };
-    feed(input, cx);
+    popup_host::feed::<HoverTipSpec>(input, cx);
 }
 
 /// The pointer left the item with this key (see `TipInput::Leave`).
 pub fn hover_leave(key: ItemTipKey, cx: &mut App) {
-    if cx.has_global::<HoverTipHost>() {
-        feed(TipInput::Leave(key), cx);
+    if popup_host::has_host::<HoverTipSpec>(cx) {
+        popup_host::feed::<HoverTipSpec>(TipInput::Leave(key), cx);
     }
 }
 
 pub fn update_media(path: &PathBuf, media: Vec<(&'static str, String)>, cx: &mut App) {
-    if !cx.has_global::<HoverTipHost>() {
+    if !popup_host::has_host::<HoverTipSpec>(cx) {
         return;
     }
-    if let Some((_, ref mut d)) = cx.global_mut::<HoverTipHost>().anchor
+    if let Some((_, ref mut d)) = popup_host::host_mut::<HoverTipSpec>(cx).state.anchor
         && d.path.as_ref() == Some(path)
     {
         d.media = media.clone();
     }
-    let Some(h) = cx.try_global::<HoverTipHost>() else { return };
+    let Some(h) = popup_host::try_host::<HoverTipSpec>(cx) else { return };
     if !h.shown {
         return;
     }
-    let Some(mut data) = h.shown_data.clone().filter(|d| d.path.as_ref() == Some(path)) else {
+    let Some(mut data) = h.state.shown_data.clone().filter(|d| d.path.as_ref() == Some(path)) else {
         return;
     };
     data.media = media;
     let Some(key) = h.machine.shown().cloned() else { return };
-    host_g(cx).shown_data = Some(data);
+    popup_host::host_mut::<HoverTipSpec>(cx).state.shown_data = Some(data);
     cx.defer(move |cx| show_now(key, true, cx));
 }
 
 pub fn press(cx: &mut App) {
-    if cx.has_global::<HoverTipHost>() {
-        feed(TipInput::Press, cx);
+    if popup_host::has_host::<HoverTipSpec>(cx) {
+        popup_host::feed::<HoverTipSpec>(TipInput::Press, cx);
     }
 }
 
 pub fn dismiss(cx: &mut App) {
-    if !cx.has_global::<HoverTipHost>() {
-        return;
-    }
-    let out = cx.global_mut::<HoverTipHost>().machine.dismiss();
-    act(out, cx);
-    rearm(cx);
+    popup_host::dismiss::<HoverTipSpec>(cx);
 }
 
 pub fn shutdown(cx: &mut App) {
-    if !cx.has_global::<HoverTipHost>() {
-        return;
-    }
-    let host = cx.remove_global::<HoverTipHost>();
-    if let Some(m) = host.made {
-        let _ = m.handle.update(cx, |v, window, cx| {
-            v.on_hidden(cx);
-            window.remove_window();
-        });
-    }
-}
-
-fn feed(input: TipInput<ItemTipKey>, cx: &mut App) {
-    let host = host_g(cx);
-    let now = host.t0.elapsed().as_millis() as u64;
-    let out = host.machine.input(now, input);
-    act(out, cx);
-    rearm(cx);
-}
-
-fn act(out: TipOutput<ItemTipKey>, cx: &mut App) {
-    match out {
-        TipOutput::Show(key) => {
-            cx.spawn(async move |cx| {
-                cx.update(|cx| show_now(key, false, cx));
-            })
-            .detach();
-        }
-        TipOutput::Hide => {
-            cx.spawn(async move |cx| {
-                let Some((handle, hwnd)) = cx.update(hide_begin) else { return };
-                geo::hide(hwnd);
-                cx.update(|cx| {
-                    let _ = handle.update(cx, |v, _, cx| v.on_hidden(cx));
-                });
-            })
-            .detach();
-        }
-        TipOutput::Nothing => {}
-    }
-}
-
-fn rearm(cx: &mut App) {
-    let (due, now) = {
-        let host = host_g(cx);
-        (host.machine.deadline(), host.t0.elapsed().as_millis() as u64)
-    };
-    let timer = due.map(|due| {
-        let wait = due.saturating_sub(now);
-        cx.spawn(async move |cx| {
-            cx.background_executor().timer(Duration::from_millis(wait)).await;
-            cx.update(tick);
-        })
-    });
-    host_g(cx).timer = timer;
-}
-
-fn tick(cx: &mut App) {
-    let Some(host) = cx.try_global::<HoverTipHost>() else { return };
-    let now = host.t0.elapsed().as_millis() as u64;
-    let out = cx.global_mut::<HoverTipHost>().machine.tick(now);
-    act(out, cx);
-    rearm(cx);
+    popup_host::shutdown::<HoverTipSpec>(cx);
 }
 
 fn ensure_window(data: &ItemTipData, cx: &mut App) -> Option<(WindowHandle<HoverTipView>, isize)> {
-    if let Some(m) = cx.try_global::<HoverTipHost>().and_then(|h| h.made.as_ref()).cloned()
+    if let Some(m) = popup_host::try_host::<HoverTipSpec>(cx).and_then(|h| h.made)
         && m.handle.update(cx, |_, _, _| ()).is_ok()
     {
         return Some((m.handle, m.hwnd));
@@ -395,18 +346,12 @@ fn ensure_window(data: &ItemTipData, cx: &mut App) -> Option<(WindowHandle<Hover
         log::warn!("hover_tip: could not style popup window: {e:#}");
     }
     rf_win::window::set_click_through(hwnd);
-    host_g(cx).made = Some(Made { handle, hwnd });
+    popup_host::host_mut::<HoverTipSpec>(cx).made = Some(Made { handle, hwnd });
     Some((handle, hwnd))
 }
 
-impl Clone for Made {
-    fn clone(&self) -> Self {
-        Self { handle: self.handle, hwnd: self.hwnd }
-    }
-}
-
 fn show_now(key: ItemTipKey, is_swap: bool, cx: &mut App) {
-    let Some(h) = cx.try_global::<HoverTipHost>() else { return };
+    let Some(h) = popup_host::try_host::<HoverTipSpec>(cx) else { return };
     if h.machine.shown() != Some(&key) {
         return;
     }
@@ -415,11 +360,12 @@ fn show_now(key: ItemTipKey, is_swap: bool, cx: &mut App) {
         return;
     }
     let Some(data) = h
+        .state
         .anchor
         .as_ref()
         .filter(|(k, _)| k == &key)
         .map(|(_, d)| d.clone())
-        .or_else(|| is_swap.then(|| h.shown_data.clone()).flatten())
+        .or_else(|| is_swap.then(|| h.state.shown_data.clone()).flatten())
     else {
         return;
     };
@@ -439,13 +385,8 @@ fn show_now(key: ItemTipKey, is_swap: bool, cx: &mut App) {
     };
     let size_logical = estimate_card_size(data.entry.shown(), &rows, data.git.is_some());
     let rect = place_tip(cursor, size_logical, data.scale, data.work);
-    let generation = {
-        let host = host_g(cx);
-        host.generation += 1;
-        host.shown = true;
-        host.shown_data = Some(data.clone());
-        host.generation
-    };
+    let shown_copy = data.clone();
+    let generation = popup_host::mark_shown::<HoverTipSpec>(cx, |s| s.shown_data = Some(shown_copy));
     let owner_hwnd = data.owner_hwnd;
     let dark = data.dark;
     let _ = handle.update(cx, |v, _, cx| v.set_data(data, cx));
@@ -455,7 +396,7 @@ fn show_now(key: ItemTipKey, is_swap: bool, cx: &mut App) {
             cx.background_executor().timer(Duration::from_millis(17)).await;
         }
         if cx.update(|cx| {
-            cx.try_global::<HoverTipHost>().is_none_or(|h| h.generation != generation)
+            popup_host::try_host::<HoverTipSpec>(cx).is_none_or(|h| h.generation != generation)
                 || crate::fluent_menu::is_open(cx)
                 || rf_win::dock::foreground_root() != owner_hwnd
         }) {
@@ -463,43 +404,15 @@ fn show_now(key: ItemTipKey, is_swap: bool, cx: &mut App) {
         }
         rf_win::window::set_dark_mode(hwnd, dark);
         geo::show_at(hwnd, rect);
-        cx.update(|cx| start_looking(generation, owner_hwnd, cx));
+        cx.update(|cx| {
+            popup_host::start_looking::<HoverTipSpec>(generation, LOOK_EVERY, move |g, cx| look_once(g, owner_hwnd, cx), cx);
+        });
     })
     .detach();
 }
 
-fn hide_begin(cx: &mut App) -> Option<(WindowHandle<HoverTipView>, isize)> {
-    let h = cx.try_global::<HoverTipHost>()?;
-    if h.machine.shown().is_some() || !h.shown {
-        return None;
-    }
-    let made = h.made.as_ref()?;
-    let (handle, hwnd) = (made.handle, made.hwnd);
-    let h = cx.global_mut::<HoverTipHost>();
-    h.shown = false;
-    h.shown_data = None;
-    h.generation += 1;
-    h.looker = None;
-    Some((handle, hwnd))
-}
-
-fn start_looking(generation: u64, owner_hwnd: isize, cx: &mut App) {
-    let task = cx.spawn(async move |cx| {
-        loop {
-            cx.background_executor().timer(LOOK_EVERY).await;
-            if !cx.update(|cx| look_once(generation, owner_hwnd, cx)) {
-                break;
-            }
-        }
-    });
-    let host = host_g(cx);
-    if host.generation == generation {
-        host.looker = Some(task);
-    }
-}
-
 fn look_once(generation: u64, owner_hwnd: isize, cx: &mut App) -> bool {
-    let Some(h) = cx.try_global::<HoverTipHost>() else { return false };
+    let Some(h) = popup_host::try_host::<HoverTipSpec>(cx) else { return false };
     if !h.shown || h.generation != generation {
         return false;
     }

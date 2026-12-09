@@ -3,9 +3,19 @@
 //! with Windows Explorer is 11/17/2026 9:30AM ... and 11.17.2026 09:30 with RustyFiles").
 
 use chrono::{DateTime, Datelike, Local, Timelike};
-use windows::Win32::Foundation::SYSTEMTIME;
+use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS};
 use windows::core::PCWSTR;
+
+/// Converts raw 100-ns Windows FILETIME ticks (since 1601-01-01) to Unix milliseconds.
+pub fn filetime_u64_ms(ft: u64) -> i64 {
+    ((i128::from(ft) - 116_444_736_000_000_000) / 10_000) as i64
+}
+
+/// Converts a Win32 `FILETIME` to Unix milliseconds.
+pub fn filetime_ms(ft: FILETIME) -> i64 {
+    filetime_u64_ms((u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime))
+}
 
 /// "11/17/2026 9:30 AM" (or whatever the regional format says); `None` when Windows cannot write it.
 pub fn short_date_time(dt: &DateTime<Local>) -> Option<String> {

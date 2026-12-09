@@ -20,11 +20,6 @@ fn u64le(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?))
 }
 
-/// A Windows FILETIME (100 ns since 1601) as Unix milliseconds.
-fn filetime_ms(ft: u64) -> i64 {
-    (ft / 10_000) as i64 - 11_644_473_600_000
-}
-
 fn utf16le(b: &[u8]) -> String {
     let units: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
     String::from_utf16_lossy(&units)
@@ -506,7 +501,7 @@ fn prefetch_parse(b: &[u8]) -> Result<(String, u32, Vec<i64>, Vec<String>)> {
         // Windows 10 / 11: two layouts, told apart by where the first table starts
         _ => (128, 8, if u32le(b, 84) == Some(296) { 200 } else { 208 }),
     };
-    let times: Vec<i64> = (0..times_n).filter_map(|i| u64le(b, times_at + i * 8)).filter(|t| *t != 0).map(filetime_ms).collect();
+    let times: Vec<i64> = (0..times_n).filter_map(|i| u64le(b, times_at + i * 8)).filter(|t| *t != 0).map(crate::datefmt::filetime_u64_ms).collect();
     let count = u32le(b, count_at).unwrap_or(0);
     let (names_at, names_len) = (u32le(b, 100).unwrap_or(0) as usize, u32le(b, 104).unwrap_or(0) as usize);
     let files: Vec<String> = b.get(names_at..names_at.saturating_add(names_len)).map(utf16le).unwrap_or_default().split('\0').filter(|s| !s.is_empty()).map(str::to_string).collect();
