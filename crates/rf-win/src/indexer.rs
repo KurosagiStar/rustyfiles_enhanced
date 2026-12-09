@@ -36,6 +36,10 @@ struct Slot {
     state: AtomicU8,
     dirty: Mutex<HashSet<PathBuf>>,
     changed_since_save: AtomicBool,
+    /// Serializes `.tmp` / `.rfidx` writes for this slot across worker, rescan, and `stop()` threads.
+    save_lock: Mutex<()>,
+    /// Background rescan worker spawned by `follow()` so `stop()` can join it before saving.
+    rescan_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Followed through the volume's change journal (NTFS) instead of a recursive watcher.
     journaled: bool,
     /// A disk with a seek penalty (a hard drive): every walk of it waits until the PC is idle.
@@ -173,20 +177,41 @@ fn wait_until_idle(root: &Path, cancel: &AtomicBool) -> bool {
             log::info!("indexer: {}: walking once the PC is idle", root.display());
             said = true;
         }
-        std::thread::sleep(Duration::from_secs(5));
+        if sleep_until_cancelled(cancel, Duration::from_secs(5)) {
+            return false;
+        }
     }
     false
+}
+
+/// Sleeps up to `total` while polling `cancel` every 50 ms; returns `true` if cancelled.
+fn sleep_until_cancelled(cancel: &AtomicBool, total: Duration) -> bool {
+    let deadline = Instant::now() + total;
+    while !cancel.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(50)));
+    }
+    true
 }
 
 struct Service {
     slots: Vec<Arc<Slot>>,
     cancel: Arc<AtomicBool>,
+    workers: Vec<std::thread::JoinHandle<()>>,
 }
 
 static SERVICE: OnceLock<Mutex<Option<Service>>> = OnceLock::new();
+static START_STOP_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn service() -> &'static Mutex<Option<Service>> {
     SERVICE.get_or_init(|| Mutex::new(None))
+}
+
+fn start_stop_lock() -> &'static Mutex<()> {
+    START_STOP_LOCK.get_or_init(|| Mutex::new(()))
 }
 
 fn file_for(dir: &Path, root: &Path) -> PathBuf {
@@ -196,7 +221,8 @@ fn file_for(dir: &Path, root: &Path) -> PathBuf {
 
 /// Indexes `roots`, saving the indexes in `dir`. Replaces a running set.
 pub fn start(roots: Vec<PathBuf>, dir: PathBuf) {
-    stop();
+    let _op = start_stop_lock().lock();
+    stop_inner();
     let _ = std::fs::create_dir_all(&dir);
     let cancel = Arc::new(AtomicBool::new(false));
     let mut slots = Vec::new();
@@ -212,6 +238,8 @@ pub fn start(roots: Vec<PathBuf>, dir: PathBuf) {
             state: AtomicU8::new(State::Building as u8),
             dirty: Mutex::new(HashSet::new()),
             changed_since_save: AtomicBool::new(false),
+            save_lock: Mutex::new(()),
+            rescan_worker: Mutex::new(None),
             journaled,
             spinning,
             network,
@@ -231,28 +259,51 @@ pub fn start(roots: Vec<PathBuf>, dir: PathBuf) {
         slot.hold.lock().watcher = watch(&slot);
         slots.push(slot);
     }
+    let mut workers = Vec::with_capacity(slots.len());
     for slot in &slots {
         let (slot, cancel) = (slot.clone(), cancel.clone());
-        let _ = std::thread::Builder::new().name("rf-indexer".into()).spawn(move || run(slot, cancel));
+        if let Ok(h) = std::thread::Builder::new().name("rf-indexer".into()).spawn(move || run(slot, cancel)) {
+            workers.push(h);
+        }
     }
-    *service().lock() = Some(Service { slots, cancel });
+    *service().lock() = Some(Service { slots, cancel, workers });
 }
 
 /// Stops indexing (the indexes are dropped; saved files stay).
 pub fn stop() {
+    let _op = start_stop_lock().lock();
+    stop_inner();
+}
+
+fn stop_inner() {
     if let Some(s) = service().lock().take() {
         s.cancel.store(true, Ordering::Relaxed);
         for slot in &s.slots {
             // (the watcher's callback only holds the slot weakly, but the slot holds the watcher: let it go here)
             let watcher = slot.hold.lock().watcher.take();
             drop(watcher);
+        }
+        let current = std::thread::current().id();
+        for h in s.workers {
+            if h.thread().id() != current {
+                let _ = h.join();
+            }
+        }
+        for slot in &s.slots {
+            let rescan = slot.rescan_worker.lock().take();
+            if let Some(h) = rescan
+                && h.thread().id() != current
+            {
+                let _ = h.join();
+            }
             save(slot);
         }
     }
 }
 
 fn save(slot: &Slot) {
-    if !slot.changed_since_save.swap(false, Ordering::Relaxed) {
+    let _file_guard = slot.save_lock.lock();
+    if !slot.changed_since_save.load(Ordering::Relaxed) {
         // unchanged: only the journal position moves on (16 bytes, not the whole file); a file
         // that doesn't match the index is written whole below
         match slot.index.read().as_ref().map(|ix| ix.save_position(&slot.file)) {
@@ -260,6 +311,9 @@ fn save(slot: &Slot) {
             Some(_) => {}
         }
     }
+    // Clear before snapping/writing so any concurrent refresh marking `true` after this point is
+    // preserved for the next save; restore `true` if `ix.save` fails so structural changes are not lost.
+    let had_changes = slot.changed_since_save.swap(false, Ordering::Relaxed);
     // compacting changes ids: the only step that needs the index to itself
     {
         let mut guard = slot.index.write();
@@ -272,8 +326,13 @@ fn save(slot: &Slot) {
     // writing the file only reads it: searches go on meanwhile
     if let Some(ix) = slot.index.read().as_ref() {
         if let Err(e) = ix.save(&slot.file) {
+            if had_changes {
+                slot.changed_since_save.store(true, Ordering::Relaxed);
+            }
             log::info!("indexer: saving {}: {e}", slot.file.display());
         }
+    } else if had_changes {
+        slot.changed_since_save.store(true, Ordering::Relaxed);
     }
 }
 
@@ -347,7 +406,9 @@ fn follow(slot: Arc<Slot>, cancel: &Arc<AtomicBool>) {
     // (a start reads from it; reading a little twice costs nothing).
     let mut seen = crate::usn::query(&slot.root).map(|j| j.next);
     while !cancel.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_secs(1));
+        if sleep_until_cancelled(cancel, Duration::from_secs(1)) {
+            break;
+        }
         // let go of for an eject ([`release_drive`]): nothing on the drive is touched until it has stayed past the grace time; then
         // it is watched again, and walked again once the PC is idle (what changed meanwhile was not seen)
         let released = slot.hold.lock().released;
@@ -372,7 +433,7 @@ fn follow(slot: Arc<Slot>, cancel: &Arc<AtomicBool>) {
             log::info!("indexer: {} stayed: watched again", slot.root.display());
             if !slot.rescanning.swap(true, Ordering::Relaxed) {
                 let (s2, c2) = (slot.clone(), cancel.clone());
-                let _ = std::thread::Builder::new().name("rf-indexer".into()).spawn(move || {
+                match std::thread::Builder::new().name("rf-indexer".into()).spawn(move || {
                     if wait_until_idle(&s2.root, &c2) && s2.hold.lock().released.is_none() {
                         let fresh = Index::build(&s2.root, &c2);
                         if !c2.load(Ordering::Relaxed) && !fresh.is_empty() && s2.hold.lock().released.is_none() {
@@ -382,7 +443,15 @@ fn follow(slot: Arc<Slot>, cancel: &Arc<AtomicBool>) {
                         }
                     }
                     s2.rescanning.store(false, Ordering::Relaxed);
-                });
+                }) {
+                    Ok(h) => {
+                        let prev = slot.rescan_worker.lock().replace(h);
+                        if let Some(prev) = prev {
+                            let _ = prev.join();
+                        }
+                    }
+                    Err(_) => slot.rescanning.store(false, Ordering::Relaxed),
+                }
             }
         }
         let now = crate::usn::query(&slot.root).map(|j| j.next);
@@ -403,7 +472,7 @@ fn follow(slot: Arc<Slot>, cancel: &Arc<AtomicBool>) {
         {
             last_rescan = Instant::now();
             let (s2, c2) = (slot.clone(), cancel.clone());
-            let _ = std::thread::Builder::new().name("rf-indexer".into()).spawn(move || {
+            match std::thread::Builder::new().name("rf-indexer".into()).spawn(move || {
                 let fresh = Index::build(&s2.root, &c2);
                 if !c2.load(Ordering::Relaxed) && !fresh.is_empty() {
                     log::info!("indexer: {} re-walked, {} entries", s2.root.display(), fresh.live());
@@ -412,7 +481,15 @@ fn follow(slot: Arc<Slot>, cancel: &Arc<AtomicBool>) {
                     save(&s2);
                 }
                 s2.rescanning.store(false, Ordering::Relaxed);
-            });
+            }) {
+                Ok(h) => {
+                    let prev = slot.rescan_worker.lock().replace(h);
+                    if let Some(prev) = prev {
+                        let _ = prev.join();
+                    }
+                }
+                Err(_) => slot.rescanning.store(false, Ordering::Relaxed),
+            }
         }
         // the position alone every minute (a crash or a shutdown then costs little re-reading),
         // the whole index at most every ten minutes when it changed
@@ -551,7 +628,9 @@ fn follow_journal(slot: &Slot, cancel: &AtomicBool) {
     let mut last_save = Instant::now();
     let mut unreadable = 0;
     while !cancel.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_secs(1));
+        if sleep_until_cancelled(cancel, Duration::from_secs(1)) {
+            break;
+        }
         let r = crate::nameindex::catch_up_locked(&slot.index, cancel);
         match r {
             Ok(0) => unreadable = 0,
@@ -597,6 +676,8 @@ mod tests {
             state: AtomicU8::new(State::Ready as u8),
             dirty: Mutex::new(HashSet::new()),
             changed_since_save: AtomicBool::new(false),
+            save_lock: Mutex::new(()),
+            rescan_worker: Mutex::new(None),
             journaled: false,
             spinning: false,
             network: false,
@@ -701,6 +782,8 @@ mod tests {
             state: AtomicU8::new(State::Building as u8),
             dirty: Mutex::new(HashSet::new()),
             changed_since_save: AtomicBool::new(false),
+            save_lock: Mutex::new(()),
+            rescan_worker: Mutex::new(None),
             journaled: true,
             spinning: false,
             network: false,
@@ -710,10 +793,10 @@ mod tests {
             hold: Mutex::new(Hold::default()),
         });
         let cancel = Arc::new(AtomicBool::new(false));
-        {
+        let worker = {
             let (slot, cancel) = (slot.clone(), cancel.clone());
-            std::thread::spawn(move || run(slot, cancel));
-        }
+            std::thread::spawn(move || run(slot, cancel))
+        };
         let start = Instant::now();
         loop {
             let saved = std::fs::metadata(&file).ok().and_then(|m| m.modified().ok()).is_some_and(|m| m > saved_at);
@@ -729,7 +812,67 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         cancel.store(true, Ordering::Relaxed);
-        std::thread::sleep(Duration::from_millis(1200));
+        worker.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_save_preserves_changed_since_save_and_concurrent_saves_serialize() {
+        let base = std::env::temp_dir().join(format!("rf-indexer-save-race-{}", std::process::id()));
+        let (root, dir) = (base.join("root"), base.join("saved"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("alpha.txt"), b"a").unwrap();
+
+        // `dir` intentionally does NOT exist yet so `ix.save(&slot.file)` fails with NotFound.
+        let slot = plain_slot(&root, &dir);
+        *slot.index.write() = Some(Index::build(&root, &AtomicBool::new(false)));
+        slot.changed_since_save.store(true, Ordering::Relaxed);
+        save(&slot);
+        assert!(slot.changed_since_save.load(Ordering::Relaxed), "failed save must keep changed_since_save = true");
+
+        // Now create `dir` and hammer concurrent saves from multiple threads: must never collide on `.tmp` or corrupt `.rfidx`.
+        std::fs::create_dir_all(&dir).unwrap();
+        let threads: Vec<_> = (0..6)
+            .map(|_| {
+                let s = slot.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..8 {
+                        s.changed_since_save.store(true, Ordering::Relaxed);
+                        save(&s);
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert!(!slot.changed_since_save.load(Ordering::Relaxed));
+        let loaded = Index::load(&slot.file).expect("saved .rfidx must load cleanly after concurrent saves");
+        assert!(loaded.search("alpha", None, false, 10).is_some_and(|h| !h.is_empty()));
+        assert!(!slot.file.with_extension("tmp").exists(), ".tmp file must not linger");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn stop_joins_workers_before_returning_and_restarting() {
+        let base = std::env::temp_dir().join(format!("rf-indexer-stop-join-{}", std::process::id()));
+        let (root, dir) = (base.join("root"), base.join("saved"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("beta.txt"), b"b").unwrap();
+
+        start(vec![root.clone()], dir.clone());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !status().iter().any(|(r, st, _, _)| r == &root && *st == State::Ready) {
+            assert!(Instant::now() < deadline, "indexer did not reach Ready");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        // Rapid restart + stop should join previous workers cleanly without `.tmp` races.
+        start(vec![root.clone()], dir.clone());
+        stop();
+        assert!(!running());
+        let saved_file = file_for(&dir, &root);
+        let loaded = Index::load(&saved_file).expect("index saved on stop must be valid");
+        assert!(loaded.search("beta", None, false, 10).is_some_and(|h| !h.is_empty()));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
