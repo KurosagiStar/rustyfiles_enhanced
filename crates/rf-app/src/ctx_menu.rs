@@ -1167,12 +1167,42 @@ impl FolderView {
                 v
             }
             BarMenu::View { dual, shelf } => {
+                use crate::folder_view::GridStyle;
                 let st = cx.global::<crate::settings::Settings>();
                 let preview_on = st.preview_open;
                 let sidebar_on = st.sidebar_open;
                 let checkboxes_on = st.show_checkboxes;
                 let extensions_on = st.show_extensions;
-                let mut v = layout_items(&me, self.view_mode, self.grid_style, cx);
+                let is_tiles = self.view_mode == ViewMode::Grid && self.grid_style == GridStyle::Tiles;
+                let gsz = self.layout_size().unwrap_or(2);
+                let size_item = |label: &str, l: L, sz: u8, active: bool| {
+                    Item::action(label.to_string(), icon(l), act(&me, move |v, _, cx| {
+                        v.set_layout(ViewMode::Grid, GridStyle::Tiles, cx);
+                        v.set_layout_size(sz, cx);
+                    }))
+                    .checked(active)
+                };
+                let mut v = vec![
+                    size_item(t!("Çok büyük"), L::Maximize2, 4, is_tiles && gsz >= 4),
+                    size_item(t!("Büyük simgeler"), L::Square, 3, is_tiles && gsz == 3),
+                    size_item(t!("Orta boyutlu simgeler"), L::LayoutGrid, 2, is_tiles && (gsz == 1 || gsz == 2)),
+                    size_item(t!("Küçük simgeler"), L::Grid2x2, 0, is_tiles && gsz == 0),
+                    Item::action(t!("Liste"), icon(L::TextAlignJustify), act(&me, |v, _, cx| v.set_layout(ViewMode::Grid, GridStyle::List, cx)))
+                        .checked(self.view_mode == ViewMode::Grid && self.grid_style == GridStyle::List)
+                        .hint(crate::keymap_editor::menu_keys("Ctrl+Shift+5", cx)),
+                    Item::action(t!("Ayrıntılar"), icon(L::List), act(&me, |v, _, cx| v.set_layout(ViewMode::Details, GridStyle::Tiles, cx)))
+                        .checked(self.view_mode == ViewMode::Details)
+                        .hint(crate::keymap_editor::menu_keys("Ctrl+Shift+1", cx)),
+                    Item::action(t!("Kartlar"), icon(L::LayoutList), act(&me, |v, _, cx| v.set_layout(ViewMode::Grid, GridStyle::Cards, cx)))
+                        .checked(self.view_mode == ViewMode::Grid && self.grid_style == GridStyle::Cards)
+                        .hint(crate::keymap_editor::menu_keys("Ctrl+Shift+4", cx)),
+                    Item::action(t!("Sütunlar"), icon(L::Columns3), act(&me, |v, _, cx| v.set_layout(ViewMode::Columns, GridStyle::Tiles, cx)))
+                        .checked(self.view_mode == ViewMode::Columns)
+                        .hint(crate::keymap_editor::menu_keys("Ctrl+Shift+3", cx)),
+                    Item::action(t!("Fotoğraflar"), icon(L::Images), act(&me, |v, _, cx| v.set_layout(ViewMode::Grid, GridStyle::Photos, cx)))
+                        .checked(self.view_mode == ViewMode::Grid && self.grid_style == GridStyle::Photos)
+                        .hint(crate::keymap_editor::menu_keys("Ctrl+Shift+6", cx)),
+                ];
                 v.push(Item::Separator);
                 v.push(
                     Item::action(t!("Önizleme paneli"), icon(L::PanelRight), |w, cx| w.dispatch_action(Box::new(crate::actions::TogglePreview), cx))
