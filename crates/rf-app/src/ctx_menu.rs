@@ -813,7 +813,7 @@ impl FolderView {
         if redo.is_some() {
             v.push(Item::action(redo_text(redo), icon(L::Redo2), |_, cx| crate::undo::redo(cx)).hint(crate::keymap_editor::menu_keys("Ctrl+Y", cx)));
         }
-        let fallback = Rc::new(own_new_items(me));
+        let fallback = Rc::new(own_new_items(me, cx));
         v.push(Item::Sub { hint: None, mnemonic: None, label: t!("Yeni").into(), icon: icon(L::CirclePlus), items: Sub::Pending { key: "new", fallback: Some(fallback) }, click: None });
         // (the archive's top level is the archive FILE, which exists: only a real folder is not inside one, issue 447)
         let in_archive = crate::archive_view::split(dir).is_some() && !dir.is_dir();
@@ -1030,16 +1030,19 @@ pub enum BarMenu {
 impl FolderView {
     pub fn show_bar_menu(&mut self, which: BarMenu, pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let me = cx.entity().downgrade();
-        let explorer_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
+        let (explorer_theme, windows_icons) = {
+            let s = cx.global::<crate::settings::Settings>();
+            (s.windows_file_explorer_theme, s.windows_file_explorer_theme || s.sidebar_windows_icons)
+        };
         let new_menu = matches!(&which, BarMenu::New);
         let sort_menu = matches!(&which, BarMenu::Sort);
         let layout_menu = matches!(&which, BarMenu::View { .. });
-        let original_icons = explorer_theme && (new_menu || sort_menu || layout_menu);
+        let original_icons = (explorer_theme && (new_menu || sort_menu || layout_menu)) || (windows_icons && new_menu);
         let context_style = matches!(&which, BarMenu::More) || original_icons;
         let items = match which {
             BarMenu::New => {
                 let Some(dir) = self.current_dir() else { return };
-                let menu = Menu { quick: Vec::new(), items: own_new_items(&me) };
+                let menu = Menu { quick: Vec::new(), items: own_new_items(&me, cx) };
                 let view = if original_icons {
                     fluent_menu::show_context_original_icons(menu, pos, window, cx)
                 } else {
@@ -1217,12 +1220,23 @@ impl FolderView {
     }
 }
 
-fn own_new_items(me: &Me) -> Vec<Item> {
-    vec![own_new_folder(me), own_new_text(me)]
+fn own_new_items(me: &Me, cx: &mut App) -> Vec<Item> {
+    vec![own_new_folder(me, cx), own_new_text(me)]
 }
 
-fn own_new_folder(me: &Me) -> Item {
-    Item::action(t!("Klasör"), MenuIcon::Tinted(L::Folder, crate::theme::kind_color(crate::icons::Category::Folder, true)), act(me, |v, w, cx| v.create_new(true, w, cx)))
+fn own_new_folder(me: &Me, cx: &mut App) -> Item {
+    let windows_icons = {
+        let s = cx.global::<crate::settings::Settings>();
+        s.windows_file_explorer_theme || s.sidebar_windows_icons
+    };
+    let folder_icon = if windows_icons
+        && let Some(img) = crate::look::LookManager::images(cx).update(cx, |images, cx| images.shell_icon_ui(&std::env::temp_dir().to_string_lossy(), 16, cx))
+    {
+        MenuIcon::Image(img)
+    } else {
+        MenuIcon::Tinted(L::Folder, crate::theme::kind_color(crate::icons::Category::Folder, true))
+    };
+    Item::action(t!("Klasör"), folder_icon, act(me, |v, w, cx| v.create_new(true, w, cx)))
         .hint("Ctrl+Shift+N")
 }
 
@@ -2352,7 +2366,7 @@ fn split_shell_items(me: &Me, session: u64, shell: Vec<ShellItem>, background: b
                 .filter(|c| !c.separator && !c.verb.eq_ignore_ascii_case("NewFolder") && !c.verb.eq_ignore_ascii_case(".txt"))
                 .collect();
             let link = rest.iter().position(|c| c.verb.eq_ignore_ascii_case("NewLink")).map(|i| rest.remove(i));
-            let mut items = vec![own_new_folder(me)];
+            let mut items = vec![own_new_folder(me, cx)];
             if let Some(link) = link {
                 items.extend(to_items(me, session, std::slice::from_ref(&link), cx));
             }
