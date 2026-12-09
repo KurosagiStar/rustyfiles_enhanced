@@ -114,29 +114,60 @@ pub fn records_recent(path: &Path) -> bool {
 /// chooser never appeared from rustyfiles while it still did from Explorer (issue 1147, found by the reporter).
 pub fn open(path: &Path) -> anyhow::Result<()> {
     if no_app_opens(path) {
-        if UI_THREAD.with(|c| c.get()) {
-            // (the chooser is modal: never on the interface's thread)
-            let p = path.to_path_buf();
-            std::thread::spawn(move || {
-                if let Err(e) = open_with(&p) {
-                    log::warn!("open with: {e:#}");
-                }
-            });
-            return Ok(());
-        }
-        return open_with(path);
+        spawn_open_with(path);
+        return Ok(());
     }
-    exec(path, None, None)
+    match exec(path, None, None) {
+        Ok(()) => Ok(()),
+        // Issue 1520: an extension whose HKCR entry points at a missing/uninstalled handler or an
+        // orphan auto-class (`0x800401F5` CO_E_APPNOTFOUND, `0x80070483` ERROR_NO_ASSOCIATION,
+        // `0x80070484` ERROR_ASSOC_NOT_FOUND) fails `ShellExecuteExW` silently under
+        // `SEE_MASK_FLAG_NO_UI`. Fall back to the same STA "Open with" chooser as the context menu.
+        Err(e) if is_missing_app_error(&e) && path.is_file() => {
+            log::info!("open {:?}: no working handler ({e:#}); showing app chooser", path);
+            spawn_open_with(path);
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
 }
 
-/// Whether `path` is a file of a type Windows knows nothing about: no program name, no command line and no delegate for "open"
-/// (asked without Windows' fallback for unknown types), and no class of its own. Anything that is not a file (a folder, an
+/// Dispatches [`open_with`] onto the persistent OLE STA thread (matching Context Menu -> Open with),
+/// so `SHOpenWithDialog` always runs inside an initialized STA with a live message pump (#1520).
+fn spawn_open_with(path: &Path) {
+    let p = path.to_path_buf();
+    crate::sta::run(move |_| {
+        if let Err(e) = open_with(&p) {
+            log::warn!("open with: {e:#}");
+        }
+    });
+}
+
+/// Whether `err` comes from a Win32/COM missing-association or missing-handler HRESULT (#1520).
+fn is_missing_app_error(err: &anyhow::Error) -> bool {
+    err.chain().find_map(|cause| cause.downcast_ref::<windows::core::Error>()).is_some_and(|w| {
+        is_missing_app_hresult(w.code().0)
+    })
+}
+
+const fn is_missing_app_hresult(hr: i32) -> bool {
+    matches!(
+        hr as u32,
+        0x8004_01F5 // CO_E_APPNOTFOUND ("Application not found")
+        | 0x8007_0483 // HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION)
+        | 0x8007_0484 // HRESULT_FROM_WIN32(ERROR_ASSOC_NOT_FOUND)
+    )
+}
+
+/// Whether `path` is a file of a type Windows knows nothing about: no program name, no command line and no delegate for its default verb
+/// (asked without Windows' fallback for unknown types), and no actionable shell class of its own. Anything that is not a file (a folder, an
 /// address) keeps the shell's own "open".
 ///
 /// WHY all of these: a program (`.exe`, `.bat`, `.cmd`, `.com`, `.scr`) has a command line ("%1") but no program name, a Store
 /// app's type has a name and a delegate but no command line, and a shortcut (`.lnk`), a Control Panel item (`.cpl`) and the like
-/// have none of the three but a class the shell opens them through. Asking for the program name alone took all of those for "no
-/// program", and double-clicking an .exe showed "Pick an app" (found in the 1.1.3 test package, before its release).
+/// have none of the three on `"open"` (e.g. `.cpl` uses `"cplopen"`, `.lnk` uses `CLSID`) while owning a real shell class. Asking
+/// for the program name alone took all of those for "no program", and double-clicking an .exe showed "Pick an app" (found in the
+/// 1.1.3 test package, before its release).
 fn no_app_opens(path: &Path) -> bool {
     use windows::Win32::UI::Shell::{ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR, ASSOCSTR_COMMAND, ASSOCSTR_DELEGATEEXECUTE, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW};
     if !path.is_file() {
@@ -144,35 +175,63 @@ fn no_app_opens(path: &Path) -> bool {
     }
     let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_else(|| ".".to_string());
     let ext_w = wide(&ext);
-    let has = |what: ASSOCSTR| {
+    let has = |what: ASSOCSTR, verb: PCWSTR| {
         let mut buf = [0u16; 1024];
         let mut len = buf.len() as u32;
+        // SAFETY: `ext_w` is NUL-terminated, `verb` is either null (default verb) or a static wide literal,
+        // and `buf`/`len` describe a writable stack UTF-16 buffer.
         let hr = unsafe {
             AssocQueryStringW(
                 ASSOCF_INIT_IGNOREUNKNOWN,
                 what,
                 PCWSTR(ext_w.as_ptr()),
-                windows::core::w!("open"),
+                verb,
                 Some(windows::core::PWSTR(buf.as_mut_ptr())),
                 &mut len,
             )
         };
         hr.is_ok()
     };
-    if has(ASSOCSTR_FRIENDLYAPPNAME) || has(ASSOCSTR_COMMAND) || has(ASSOCSTR_DELEGATEEXECUTE) {
-        return false;
+    for verb in [PCWSTR::null(), windows::core::w!("open")] {
+        if has(ASSOCSTR_FRIENDLYAPPNAME, verb) || has(ASSOCSTR_COMMAND, verb) || has(ASSOCSTR_DELEGATEEXECUTE, verb) {
+            return false;
+        }
     }
-    !has_class(&ext)
+    !has_actionable_class(&ext)
 }
 
-/// Whether the extension `ext` (".lnk") names a class of its own (`HKEY_CLASSES_ROOT\.lnk` = "lnkfile").
-fn has_class(ext: &str) -> bool {
+/// Whether `ext` (e.g. `".lnk"`) points to a `HKEY_CLASSES_ROOT\<ProgID>` class that the shell itself
+/// dispatches (`CLSID`, `shellex`, or `shell` subkeys), excluding empty/orphan auto-classes (#1520).
+fn has_actionable_class(ext: &str) -> bool {
     use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, RRF_RT_REG_SZ, RegGetValueW};
     let key = wide(ext);
     let mut buf = [0u16; 260];
     let mut len = (buf.len() * 2) as u32;
-    let r = unsafe { RegGetValueW(HKEY_CLASSES_ROOT, PCWSTR(key.as_ptr()), PCWSTR::null(), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut len)) };
-    r.is_ok() && buf[0] != 0
+    // SAFETY: `key` is NUL-terminated and `buf` holds `len` writable bytes.
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CLASSES_ROOT,
+            PCWSTR(key.as_ptr()),
+            PCWSTR::null(),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+    };
+    if r.is_err() || buf[0] == 0 {
+        return false;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let progid = String::from_utf16_lossy(&buf[..end]);
+    class_has_shell_dispatch(windows_registry::CLASSES_ROOT, &progid)
+}
+
+fn class_has_shell_dispatch(root: &windows_registry::Key, progid: &str) -> bool {
+    if progid.is_empty() {
+        return false;
+    }
+    ["CLSID", "shell", r"shellex\ContextMenuHandlers"].iter().any(|sub| root.open(format!(r"{progid}\{sub}")).is_ok())
 }
 
 /// Shows the shell's "Open with" chooser for `path`, and opens the file with the app picked there (with "Always" the app becomes the
@@ -526,6 +585,25 @@ mod tests {
         assert!(!super::no_app_opens(&dir), "a folder is not a file");
         assert!(!super::no_app_opens(Path::new("https://rustyfiles.com")), "an address is not a file");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Issue 1520: `CO_E_APPNOTFOUND` (`0x800401F5`) and `ERROR_NO_ASSOCIATION` (`0x80070483`) trigger
+    /// the "Open with" chooser fallback, and an orphan ProgID without shell/CLSID dispatch is not treated
+    /// as an actionable class.
+    #[test]
+    fn missing_app_hresults_and_orphan_classes_are_detected() {
+        assert!(super::is_missing_app_hresult(0x8004_01F5u32 as i32), "CO_E_APPNOTFOUND from issue 1520 log");
+        assert!(super::is_missing_app_hresult(0x8007_0483u32 as i32), "ERROR_NO_ASSOCIATION");
+        assert!(super::is_missing_app_hresult(0x8007_0484u32 as i32), "ERROR_ASSOC_NOT_FOUND");
+        assert!(!super::is_missing_app_hresult(0x8007_0005u32 as i32), "E_ACCESSDENIED must not open chooser");
+
+        let scratch_path = format!(r"Software\Classes\rf_test_1520_{}", std::process::id());
+        let root = windows_registry::CURRENT_USER.create(&scratch_path).unwrap();
+        root.create("orphan_inp_auto_file").unwrap();
+        assert!(!super::class_has_shell_dispatch(&root, "orphan_inp_auto_file"));
+        root.create(r"real_class\CLSID").unwrap();
+        assert!(super::class_has_shell_dispatch(&root, "real_class"));
+        let _ = windows_registry::CURRENT_USER.remove_tree(&scratch_path);
     }
 
     /// a private security report: an FTP address (which can hold a password) never goes to Windows' recent items.
