@@ -3235,8 +3235,13 @@ impl Workspace {
                 Some((l, r, _)) => format!("{l} | {r}").into(),
                 None => path_title.clone().unwrap_or_else(|| title.clone().into()),
             };
-            let tab_w = if pinned {
+            let pinned_icon_only = pinned && custom.is_none();
+            let tab_w = if pinned_icon_only {
                 TAB_PINNED_W
+            } else if pinned {
+                // Issue #1724: a pinned tab with a custom name displays that name instead of collapsing to icon-only.
+                let name = window.text_system().layout_line(shown.as_ref(), name_px, &[name_style.to_run(shown.len())], None).width;
+                (f32::from(name) + TAB_PINNED_W + 10.).clamp(TAB_PINNED_W, TAB_MAX_W)
             } else if fit_names {
                 let measured = match &hint {
                     Some(h) => format!("{shown}  {h}"),
@@ -3283,7 +3288,8 @@ impl Workspace {
                     .pr_1()
                     .gap_2()
                     .items_center()
-                    .when(pinned, |d| d.px(px(0.)).justify_center())
+                    .when(pinned_icon_only, |d| d.px(px(0.)).justify_center())
+                    .when(pinned && !pinned_icon_only, |d| d.pr_3())
                     // A closed shape that stands a little above the strip's bottom (issue 168: "since the base of the tab shape doesn't
                     // rest on anything, it looks strange"): nothing under the strip continues the tab, so a tab open at the bottom
                     // looked cut off. Over glass the selected tab is the engine's lens, whose shape is drawn standing on the strip.
@@ -3315,7 +3321,7 @@ impl Workspace {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .when(pinned, |d| d.hidden())
+                            .when(pinned_icon_only, |d| d.hidden())
                             .when(path_title.is_some(), |d| d.text_xs())
                             .map(|d| match hint.clone() {
                                 // the name first, the telling folder after it in a lighter colour; the name gives way last
