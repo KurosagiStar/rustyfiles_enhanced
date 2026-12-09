@@ -321,6 +321,60 @@ fn note_in(log: &std::path::Path, arg: &str, now: u128) {
     let _ = std::fs::write(log, out);
 }
 
+/// Pure classification of whether `(progid, executable)` represents an external archive app
+/// (such as 7-Zip, WinRAR, NanaZip, Bandizip, PeaZip) rather than Windows' built-in folder
+/// handlers or rustyfiles itself (#1655).
+pub fn is_external_archive_handler(progid: Option<&str>, exe: Option<&str>) -> bool {
+    let Some(id) = progid.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let id_lower = id.to_ascii_lowercase();
+    if matches!(id_lower.as_str(), "compressedfolder" | "archivefolder" | "windows.isofile" | "rustyfiles.archive")
+        || id_lower.ends_with("_auto_file")
+    {
+        return false;
+    }
+    if let Some(exe_name) = exe
+        .and_then(|e| std::path::Path::new(e.trim().trim_matches('"')).file_name())
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        && matches!(exe_name.as_str(), "explorer.exe" | "rustyfiles.exe")
+    {
+        return false;
+    }
+    true
+}
+
+/// Returns `true` when Windows has a third-party default program (e.g. 7-Zip, WinRAR, NanaZip)
+/// associated with `path`'s extension, so double-clicking opens that app instead of browsing
+/// inside rustyfiles (#1655).
+pub fn has_external_archive_handler(path: &std::path::Path) -> bool {
+    use windows::Win32::UI::Shell::{ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR, ASSOCSTR_EXECUTABLE, ASSOCSTR_PROGID, AssocQueryStringW};
+    use windows::core::{PCWSTR, PWSTR, w};
+    let Some(ext) = path.extension().map(|e| format!(".{}", e.to_string_lossy())) else {
+        return false;
+    };
+    let ext_w = crate::wide::wide(&ext);
+    let query = |what: ASSOCSTR| -> Option<String> {
+        let mut buf = [0u16; 520];
+        let mut len = buf.len() as u32;
+        // SAFETY: `ext_w` is NUL-terminated and `buf` is a writable stack buffer of `len` u16s.
+        let hr = unsafe {
+            AssocQueryStringW(
+                ASSOCF_INIT_IGNOREUNKNOWN,
+                what,
+                PCWSTR(ext_w.as_ptr()),
+                w!("open"),
+                Some(PWSTR(buf.as_mut_ptr())),
+                &mut len,
+            )
+        };
+        hr.is_ok().then(|| crate::wide::from_wide(&buf)).filter(|s| !s.is_empty())
+    };
+    let progid = query(ASSOCSTR_PROGID);
+    let exe = query(ASSOCSTR_EXECUTABLE);
+    is_external_archive_handler(progid.as_deref(), exe.as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     /// Issue (Discord, 2026-11-29): another file manager's `Directory\shell\open` is seen, taken over with a backup, and given back.
@@ -410,5 +464,17 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 8); // bounded
         let _ = std::fs::remove_file(&log);
+    }
+
+    #[test]
+    fn external_archive_handlers_are_distinguished_from_builtin_and_ours() {
+        assert!(!is_external_archive_handler(None, None));
+        assert!(!is_external_archive_handler(Some("CompressedFolder"), Some(r"C:\Windows\explorer.exe")));
+        assert!(!is_external_archive_handler(Some("ArchiveFolder"), Some(r"C:\Windows\explorer.exe")));
+        assert!(!is_external_archive_handler(Some("rustyfiles.Archive"), Some(r"C:\Users\u\AppData\Local\rustyfiles\rustyfiles.exe")));
+        assert!(!is_external_archive_handler(Some("zip_auto_file"), None));
+        assert!(is_external_archive_handler(Some("7-Zip.zip"), Some(r"C:\Program Files\7-Zip\7zFM.exe")));
+        assert!(is_external_archive_handler(Some("WinRAR.ZIP"), Some(r"C:\Program Files\WinRAR\WinRAR.exe")));
+        assert!(is_external_archive_handler(Some("AppX1234567890"), Some(r"C:\Program Files\WindowsApps\NanaZip\NanaZip.Modern.exe")));
     }
 }
