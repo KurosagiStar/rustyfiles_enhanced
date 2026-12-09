@@ -25,16 +25,55 @@ use crate::wide::{from_wide, wide};
 /// 0.9.4 opened it). Another packaged app may do anything with the launcher's activation, so it is started through the shell as
 /// before.
 pub fn opens_in_packaged_app(path: &Path) -> bool {
-    let Some(ext) = path.extension() else { return false };
+    packaged_family(path).is_some()
+}
+
+/// The package family (`Microsoft.Windows.Photos_8wekyb3d8bbwe`) of the media app that opens `path`, when it is one of
+/// [`walks_its_neighbours`].
+pub fn packaged_family(path: &Path) -> Option<String> {
+    let ext = path.extension()?;
     let ext = wide(format!(".{}", ext.to_string_lossy()));
     let mut buf = [0u16; 260];
     let mut len = buf.len() as u32;
     let ok = unsafe { AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_PROGID, PCWSTR(ext.as_ptr()), w!("open"), Some(PWSTR(buf.as_mut_ptr())), &mut len) };
     let progid = from_wide(&buf);
-    ok.is_ok()
-        && is_packaged_progid(&progid)
-        && crate::bench::reg_string(windows::Win32::System::Registry::HKEY_CLASSES_ROOT, &format!("{progid}\\Application"), "AppUserModelID")
-            .is_some_and(|id| walks_its_neighbours(&id))
+    if ok.is_err() || !is_packaged_progid(&progid) {
+        return None;
+    }
+    let id = crate::bench::reg_string(windows::Win32::System::Registry::HKEY_CLASSES_ROOT, &format!("{progid}\\Application"), "AppUserModelID")?;
+    walks_its_neighbours(&id).then(|| family_of(&id).to_string())
+}
+
+/// Extracts `Executable="..."` from an `<Application ...>` element in `AppxManifest.xml`. Pure.
+pub fn manifest_executable(xml: &str) -> Option<&str> {
+    let apps = xml.find("<Applications>")?;
+    let rest = &xml[apps..];
+    let app = rest.find("<Application ")?;
+    let tag_end = rest[app..].find('>')?;
+    let tag = &rest[app..app + tag_end];
+    let key = "Executable=\"";
+    let start = tag.find(key)? + key.len();
+    let end = tag[start..].find('"')?;
+    let exe = tag[start..start + end].trim();
+    (!exe.is_empty()).then_some(exe)
+}
+
+/// Direct launch fallback for packaged full-trust apps (e.g. Windows 11 Photos `Photos.exe`) when
+/// `Windows.System.Launcher` or the `AppX` registry association fails with `ERROR_BADDB` (#1652).
+pub fn launch_packaged_exe(family: &str, file: &Path) -> bool {
+    let Some(root) = crate::pkgverbs::package_root(family) else { return false };
+    let Ok(xml) = std::fs::read_to_string(root.join("AppxManifest.xml")) else { return false };
+    let Some(rel_exe) = manifest_executable(&xml) else { return false };
+    let exe = root.join(rel_exe);
+    if !exe.is_file() {
+        return false;
+    }
+    crate::shell::run_program(&exe, &rf_core::openrules::file_argument(file), file.parent()).is_ok()
+}
+
+/// `Family_hash!App` -> `Family_hash`. Pure.
+pub fn family_of(aumid: &str) -> &str {
+    aumid.split('!').next().unwrap_or("")
 }
 
 /// The packaged apps that are told about a file's neighbours: Windows' Photos (and its older version), Media Player and Movies & TV,
@@ -151,6 +190,11 @@ fn launch_here(path: &Path, property: &str, ascending: bool) -> anyhow::Result<(
     let query = folder.CreateFileQueryWithOptions(&options)?;
     let launch = LauncherOptions::new()?;
     launch.SetNeighboringFilesQuery(&query)?;
+    // Issue 1652: name the app's package so the launcher does not resolve the type's AppX class again. A corrupt class showed
+    // Windows' own "The configuration registry database is corrupt." box from the launcher (it ignores no-UI flags).
+    if let Some(family) = packaged_family(path) {
+        launch.SetTargetApplicationPackageFamilyName(&HSTRING::from(family))?;
+    }
     if Launcher::LaunchFileWithOptionsAsync(&file, &launch)?.join()? {
         Ok((launch, query))
     } else {
@@ -178,6 +222,11 @@ mod tests {
         assert!(walks_its_neighbours("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"));
         assert!(!walks_its_neighbours("57469Pictureflect.PictureflectPhotoViewer_xxxx!App"), "another app opens through the shell");
         assert!(!walks_its_neighbours(""));
+        assert_eq!(family_of("Microsoft.Windows.Photos_8wekyb3d8bbwe!App"), "Microsoft.Windows.Photos_8wekyb3d8bbwe");
+        assert_eq!(family_of(""), "");
+        let xml = r#"<Package><Applications><Application Id="App" Executable="Photos.exe" EntryPoint="Windows.FullTrustApplication"></Application></Applications></Package>"#;
+        assert_eq!(manifest_executable(xml), Some("Photos.exe"));
+        assert_eq!(manifest_executable("<Package></Package>"), None);
     }
 
     /// Opens a picture in its default app with its folder from this process, which ends right after (as the helper does)

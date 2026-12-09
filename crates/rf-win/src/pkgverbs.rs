@@ -164,6 +164,15 @@ static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 /// The packages are read again after this long (an app installed meanwhile shows up in the next menu after it).
 const FRESH: Duration = Duration::from_secs(60);
 
+/// Returns `PackageRootFolder` for the newest installed package matching `family` (e.g. `Microsoft.Windows.Photos_8wekyb3d8bbwe`).
+pub fn package_root(family: &str) -> Option<PathBuf> {
+    let key = windows_registry::CURRENT_USER.open(PACKAGES).ok()?;
+    let names = key.keys().ok()?;
+    let matching: Vec<String> = names.filter(|n| family_and_version(n).is_some_and(|(f, _)| f.eq_ignore_ascii_case(family))).collect();
+    let full = newest_of_each(matching).into_iter().next()?;
+    key.open(&full).and_then(|k| k.get_string("PackageRootFolder")).ok().map(PathBuf::from)
+}
+
 /// Every command the newest packages of this account declare.
 pub fn declared() -> Vec<Declared> {
     let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());

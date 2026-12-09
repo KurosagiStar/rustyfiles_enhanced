@@ -58,13 +58,30 @@ pub fn open(path: &Path) -> anyhow::Result<Opened> {
 /// files in this order, so its Previous and Next walk the folder as the list does (`neighbours`, issue 70).
 pub fn open_in_order(path: &Path, key: rf_core::sort::SortKey, ascending: bool) -> anyhow::Result<Opened> {
     let Some(program) = default_for(path, &rules(), |p| p.is_dir()) else {
-        if crate::neighbours::opens_in_packaged_app(path) {
+        if let Some(family) = crate::neighbours::packaged_family(path) {
             match crate::neighbours::launch(path, crate::neighbours::sort_property(key), ascending) {
                 Ok(()) => return Ok(Opened::Default),
-                Err(e) => log::warn!("open {path:?} with its folder: {e:#}; opened alone"),
+                Err(e) => {
+                    log::warn!("open {path:?} with its folder: {e:#}; trying direct package exe");
+                    if crate::neighbours::launch_packaged_exe(&family, path) {
+                        return Ok(Opened::Default);
+                    }
+                }
             }
         }
-        crate::shell::open(path)?;
+        if let Err(e) = crate::shell::open(path) {
+            // Issue 1652: on Windows 11 with a corrupt AppX/registry association (`0x800703F1` ERROR_BADDB),
+            // try launching the installed Photos package executable directly for image files.
+            if is_corrupt_registry_error(&e)
+                && crate::fileactions::is_image(path)
+                && ["Microsoft.Windows.Photos_8wekyb3d8bbwe", "Microsoft.PhotosLegacy_8wekyb3d8bbwe"]
+                    .iter()
+                    .any(|fam| crate::neighbours::launch_packaged_exe(fam, path))
+            {
+                return Ok(Opened::Default);
+            }
+            return Err(e);
+        }
         return Ok(Opened::Default);
     };
     match open_in(&program, path) {
@@ -130,6 +147,12 @@ pub fn open_many(files: Vec<std::path::PathBuf>) {
 /// Starts `program` with the file as its argument, in the file's folder (what "Open with" does for a program the user chose).
 pub fn open_in(program: &str, file: &Path) -> anyhow::Result<()> {
     crate::shell::run_program(Path::new(program), &openrules::file_argument(file), file.parent())
+}
+
+fn is_corrupt_registry_error(err: &anyhow::Error) -> bool {
+    err.chain()
+        .find_map(|c| c.downcast_ref::<windows::core::Error>())
+        .is_some_and(|w| matches!(w.code().0 as u32, 0x8007_03F1 | 0x8007_03F2))
 }
 
 #[cfg(test)]
