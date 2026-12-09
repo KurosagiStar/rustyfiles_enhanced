@@ -58,6 +58,10 @@ pub struct ImageCache {
     stats: Arc<crate::thumb_cache::CacheStats>,
     _task: Task<()>,
     _settings_sub: Subscription,
+    /// Issue #1715: watches HKCU file-association keys so cached shell icons refresh automatically
+    /// when the user changes a default application without restarting rustyfiles.
+    _assoc_watch: rf_win::desktop::regnotify::RegWatch,
+    _assoc_task: Task<()>,
 }
 
 fn cost(bytes: usize) -> usize {
@@ -316,6 +320,25 @@ impl ImageCache {
                 cx.notify();
             }
         });
+        let (assoc_tx, mut assoc_rx) = mpsc::unbounded::<()>();
+        let assoc_watch = rf_win::desktop::regnotify::watch_keys(
+            &[r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts", r"Software\Classes"],
+            Arc::new(move |_| {
+                let _ = assoc_tx.unbounded_send(());
+            }),
+        );
+        let assoc_task = cx.spawn(async move |this, cx| {
+            while assoc_rx.next().await.is_some() {
+                // Debounce bursty registry writes when Windows Settings updates a default app.
+                cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                while assoc_rx.try_recv().is_ok() {}
+                if this.update(cx, |c, cx| {
+                    c.clear_all(cx);
+                }).is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             pool,
             map: HashMap::new(),
@@ -328,6 +351,8 @@ impl ImageCache {
             stats,
             _task: task,
             _settings_sub: sub,
+            _assoc_watch: assoc_watch,
+            _assoc_task: assoc_task,
         }
     }
 
