@@ -58,17 +58,7 @@ pub fn open(path: &Path) -> anyhow::Result<Opened> {
 /// files in this order, so its Previous and Next walk the folder as the list does (`neighbours`, issue 70).
 pub fn open_in_order(path: &Path, key: rf_core::sort::SortKey, ascending: bool) -> anyhow::Result<Opened> {
     let Some(program) = default_for(path, &rules(), |p| p.is_dir()) else {
-        if let Some(family) = crate::neighbours::packaged_family(path) {
-            match crate::neighbours::launch(path, crate::neighbours::sort_property(key), ascending) {
-                Ok(()) => return Ok(Opened::Default),
-                Err(e) => {
-                    log::warn!("open {path:?} with its folder: {e:#}; trying direct package exe");
-                    if crate::neighbours::launch_packaged_exe(&family, path) {
-                        return Ok(Opened::Default);
-                    }
-                }
-            }
-        }
+        // Direct shell open for instant image/media launch (skips --open-with-folder WinRT helper).
         if let Err(e) = crate::shell::open(path) {
             // Issue 1652: on Windows 11 with a corrupt AppX/registry association (`0x800703F1` ERROR_BADDB),
             // try launching the installed Photos package executable directly for image files.
