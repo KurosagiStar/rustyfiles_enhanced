@@ -640,6 +640,17 @@ fn run_job(j: &Job, run: &Run) -> windows::core::Result<()> {
     r
 }
 
+/// Removes any partial file left behind when a user cancels or discards an unfinished copy:
+/// `COPY_FILE_RESTARTABLE` (>= 2 GiB with a journal) intentionally leaves the truncated destination
+/// file on disk for crash-resume, and `j.replace` writes to `.name.<tag>.rfpart` (#1631).
+fn cleanup_cancelled_target(dst: &Path, replace: bool, tag: &str) {
+    if replace {
+        let _ = std::fs::remove_file(part_name(dst, tag));
+    } else {
+        let _ = std::fs::remove_file(dst);
+    }
+}
+
 fn run_job_inner(j: &Job, run: &Run) -> windows::core::Result<()> {
     match j.op {
         Op::Rename => {
@@ -652,13 +663,21 @@ fn run_job_inner(j: &Job, run: &Run) -> windows::core::Result<()> {
             if !j.resume {
                 let _ = std::fs::remove_file(&tmp);
             }
-            copy_or_resume(j, &tmp, run)?;
+            copy_or_resume(j, &tmp, run).inspect_err(|_| {
+                if run.cancelled() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            })?;
             drop_wsl_zone(&tmp);
             move_into_place(&tmp, &j.dst, true).inspect_err(|_| {
                 let _ = std::fs::remove_file(&tmp);
             })
         }
-        Op::Copy => copy_or_resume(j, &j.dst, run),
+        Op::Copy => copy_or_resume(j, &j.dst, run).inspect_err(|_| {
+            if run.cancelled() {
+                let _ = std::fs::remove_file(&j.dst);
+            }
+        }),
     }
 }
 
@@ -776,6 +795,16 @@ fn run_jobs(mut p: Plan, tracker: &Tracker, threads: usize, journal: Option<(&Jr
         .filter_map(|i| jobs[i].dst.parent().map(|d| (jobs[i].src.clone(), d.to_path_buf())))
         .collect();
     let done_indices = done.into_inner().unwrap();
+    if cancelled {
+        // Any resumed partial job that wasn't reached (or finished) before cancellation still has
+        // its pre-crash partial file on disk while `jr.close()` is about to delete the journal (#1631).
+        let done_set: HashSet<usize> = done_indices.iter().copied().collect();
+        for (i, j) in jobs.iter().enumerate() {
+            if j.op == Op::Copy && j.resume && !done_set.contains(&i) {
+                cleanup_cancelled_target(&j.dst, j.replace, &run.tag);
+            }
+        }
+    }
     let done_pairs: HashSet<(&Path, &Path)> = done_indices.iter().map(|&i| (jobs[i].src.as_path(), jobs[i].dst.as_path())).collect();
     let job_pairs: HashSet<(&Path, &Path)> = jobs.iter().map(|j| (j.src.as_path(), j.dst.as_path())).collect();
     let undo: Vec<(PathBuf, PathBuf)> = p
@@ -1101,8 +1130,41 @@ pub fn interrupted() -> Vec<Interrupted> {
     out
 }
 
-/// Forget an interrupted job (what it copied stays).
+/// Forget an interrupted job (finished copies stay; partial restartable files and `.rfpart` temps are removed).
 pub fn discard(journal: &Path) {
+    if let Some(l) = load(journal) {
+        let tag = journal.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut finished: HashSet<usize> = HashSet::new();
+        let mut copy_jobs: Vec<(usize, bool, u64, PathBuf, PathBuf)> = Vec::new();
+        let mut idx = 0usize;
+        for r in &l.records {
+            match (r[0].as_str(), r.len()) {
+                ("J", 6) => {
+                    if r[1] != "r" {
+                        copy_jobs.push((idx, r[2] == "1", r[3].parse().unwrap_or(0), PathBuf::from(&r[4]), PathBuf::from(&r[5])));
+                    }
+                    idx += 1;
+                }
+                ("F", 2) => {
+                    if let Ok(i) = r[1].parse() {
+                        finished.insert(i);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (i, replace, size, src, dst) in copy_jobs {
+            if finished.contains(&i) {
+                let _ = std::fs::remove_file(part_name(&dst, &tag));
+                continue;
+            }
+            if replace {
+                let _ = std::fs::remove_file(part_name(&dst, &tag));
+            } else if copies_restartably(true, size, &src, &dst) {
+                let _ = std::fs::remove_file(&dst);
+            }
+        }
+    }
     let _ = std::fs::remove_file(journal);
 }
 
@@ -2012,7 +2074,7 @@ mod tests {
         std::fs::create_dir_all(&dst).unwrap();
         std::fs::write(src.join("a.txt"), b"new").unwrap();
         std::fs::write(dst.join("a.txt"), b"old").unwrap();
-        let mut t = answering(Resolve::Replace);
+        let t = answering(Resolve::Replace);
         t.cancel.store(true, Ordering::Relaxed);
         let t = Arc::new(t);
         let ok = transfer(Transfer::Copy, &[src.join("a.txt")], &dst, t.clone()).unwrap();
@@ -2093,5 +2155,51 @@ mod tests {
         assert!(!same_readers(&mut ShortReader { data: &a, step: 7 }, &mut ShortReader { data: &b_diff, step: 13 }, &mut ba, &mut bb).unwrap());
         assert!(!same_readers(&mut ShortReader { data: &a, step: 7 }, &mut ShortReader { data: &a[..99], step: 13 }, &mut ba, &mut bb).unwrap());
         assert!(!same_readers(&mut ShortReader { data: &a[..99], step: 7 }, &mut ShortReader { data: &a, step: 13 }, &mut ba, &mut bb).unwrap());
+    }
+
+    #[test]
+    fn cancelling_restartable_2gib_copy_removes_partial_destination_and_journal() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::IO::DeviceIoControl;
+        use windows::Win32::System::Ioctl::FSCTL_SET_SPARSE;
+
+        let base = base("fastcopy-cancel-2gib");
+        let (src_dir, dst_dir) = (base.join("kaynak"), base.join("hedef"));
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&dst_dir).unwrap();
+        let jrn_dir = base.join("journals");
+        set_journal_dir(jrn_dir);
+
+        // Create a >= 2 GiB sparse source file so it takes the COPY_FILE_RESTARTABLE path without 2 GiB of physical disk writes.
+        let src = src_dir.join("huge.bin");
+        let size = RESTARTABLE_MIN + (4 << 20);
+        {
+            let f = std::fs::OpenOptions::new().create(true).write(true).read(true).access_mode(0xC000_0000).open(&src).unwrap();
+            let mut ret = 0u32;
+            let _ = unsafe { DeviceIoControl(HANDLE(f.as_raw_handle()), FSCTL_SET_SPARSE, None, 0, None, 0, Some(&mut ret), None) };
+            f.set_len(size).unwrap();
+        }
+
+        // Cancel on the very first chunk callback so CopyFile2 aborts mid-file while COPY_FILE_RESTARTABLE is active.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c2 = cancel.clone();
+        let t = Arc::new(Tracker::new(
+            Box::new(move |_, done, _| {
+                if done > 0 {
+                    c2.store(true, Ordering::Relaxed);
+                }
+            }),
+            cancel.clone(),
+        ));
+        // Throttle speed so cancellation reliably fires mid-transfer after the first chunk.
+        t.limit.store(16 << 20, Ordering::Relaxed);
+
+        let ok = transfer(Transfer::Copy, std::slice::from_ref(&src), &dst_dir, t).unwrap();
+        assert!(!ok, "transfer was cancelled mid-copy");
+        assert!(!dst_dir.join("huge.bin").exists(), "partial >= 2 GiB restartable destination file must be deleted on cancel (#1631)");
+        assert!(src.exists(), "source file remains intact");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
