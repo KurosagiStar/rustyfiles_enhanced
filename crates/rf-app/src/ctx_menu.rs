@@ -1163,12 +1163,6 @@ impl FolderView {
                 }
                 v
             }
-            BarMenu::View { dual, shelf } if std::env::var_os("RF_INWINDOW_MENU").is_none() => {
-                // Files' layout flyout (tiles, size slider, switches)
-                // opened after this update: its first frame reads this view
-                window.defer(cx, move |window, cx| crate::layout_panel::open(me, dual, shelf, pos, window, cx));
-                return;
-            }
             BarMenu::View { dual, shelf } => {
                 let st = cx.global::<crate::settings::Settings>();
                 let preview_on = st.preview_open;
