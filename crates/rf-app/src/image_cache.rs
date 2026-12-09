@@ -322,16 +322,22 @@ impl ImageCache {
         });
         let (assoc_tx, mut assoc_rx) = mpsc::unbounded::<()>();
         let assoc_watch = rf_win::desktop::regnotify::watch_keys(
-            &[r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts", r"Software\Classes"],
+            &[r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts"],
             Arc::new(move |_| {
                 let _ = assoc_tx.unbounded_send(());
             }),
         );
         let assoc_task = cx.spawn(async move |this, cx| {
+            let mut last_fp = cx.background_executor().spawn(async { rf_win::openrules::user_choice_fingerprint() }).await;
             while assoc_rx.next().await.is_some() {
                 // Debounce bursty registry writes when Windows Settings updates a default app.
                 cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
                 while assoc_rx.try_recv().is_ok() {}
+                let fp = cx.background_executor().spawn(async { rf_win::openrules::user_choice_fingerprint() }).await;
+                if fp == last_fp {
+                    continue;
+                }
+                last_fp = fp;
                 if this.update(cx, |c, cx| {
                     c.clear_all(cx);
                 }).is_err() {

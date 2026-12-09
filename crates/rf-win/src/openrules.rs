@@ -201,3 +201,31 @@ mod tests {
         assert!(open_in(&missing.to_string_lossy(), Path::new(r"C:\Windows\win.ini")).is_err());
     }
 }
+
+/// Computes a fast fingerprint of all `HKCU\...\Explorer\FileExts\<ext>\UserChoice*\ProgId`
+/// values so `ImageCache` only clears icons when a default application actually changes,
+/// ignoring noisy `OpenWithList` / shell-extension writes on right-click.
+pub fn user_choice_fingerprint() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let Ok(root) = windows_registry::CURRENT_USER.open(r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts") else {
+        return 0;
+    };
+    let Ok(exts) = root.keys() else {
+        return 0;
+    };
+    for ext in exts {
+        if let Ok(sub) = root.open(&ext) {
+            for choice in ["UserChoiceLatest", "UserChoice"] {
+                if let Ok(uc) = sub.open(choice)
+                    && let Ok(prog_id) = uc.get_string("ProgId")
+                {
+                    ext.hash(&mut h);
+                    choice.hash(&mut h);
+                    prog_id.hash(&mut h);
+                }
+            }
+        }
+    }
+    h.finish()
+}
