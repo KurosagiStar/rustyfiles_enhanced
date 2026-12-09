@@ -1,6 +1,9 @@
 //! Tags as a GPUI global, persisted to %APPDATA%\rustyfiles\tags.json.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
 
 use gpui_kit::*;
 use rf_core::tags::TagStore;
@@ -8,24 +11,84 @@ use rf_core::tags::TagStore;
 pub struct Tags(pub TagStore);
 impl Global for Tags {}
 
+/// Generation counter + single background writer so rapid edits never write an older snapshot
+/// over a newer one (issue #1633).
+static SAVE_GEN: AtomicU64 = AtomicU64::new(0);
+static LOAD_FAILED: AtomicBool = AtomicBool::new(false);
+
+fn save_tx() -> &'static mpsc::Sender<(u64, TagStore)> {
+    static TX: OnceLock<mpsc::Sender<(u64, TagStore)>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<(u64, TagStore)>();
+        let _ = std::thread::Builder::new().name("rf-tags-save".into()).spawn(move || {
+            while let Ok((mut gen, mut snapshot)) = rx.recv() {
+                // Coalesce any queued newer snapshots so we only persist the latest state.
+                while let Ok((next_gen, next_snap)) = rx.try_recv() {
+                    if next_gen >= gen {
+                        gen = next_gen;
+                        snapshot = next_snap;
+                    }
+                }
+                if gen < SAVE_GEN.load(Ordering::Acquire) {
+                    continue;
+                }
+                if let Some(p) = path()
+                    && let Err(e) = snapshot.save(&p)
+                {
+                    log::warn!("tags save: {e}");
+                }
+            }
+        });
+        tx
+    })
+}
+
 fn path() -> Option<PathBuf> {
     crate::settings::app_dir().map(|d| d.join("tags.json"))
 }
 
 pub fn load() -> Tags {
-    Tags(path().map(|p| TagStore::load(&p)).unwrap_or_default())
+    let Some(p) = path() else {
+        return Tags(TagStore::default());
+    };
+    match TagStore::try_load(&p) {
+        Ok(store) => {
+            LOAD_FAILED.store(false, Ordering::Release);
+            Tags(store)
+        }
+        Err(e) => {
+            // Issue #1633: a transient read lock (e.g. antivirus or cloud sync) must not wipe
+            // `tags.json` on the next edit.
+            LOAD_FAILED.store(true, Ordering::Release);
+            log::warn!("tags load failed transiently ({e}); deferring saves until readable");
+            Tags(TagStore::default())
+        }
+    }
 }
 
 pub fn update(cx: &mut App, f: impl FnOnce(&mut TagStore)) {
-    cx.update_global::<Tags, _>(|t, _| f(&mut t.0));
-    let snapshot = cx.global::<Tags>().0.clone();
-    std::thread::spawn(move || {
-        if let Some(p) = path() {
-            if let Err(e) = snapshot.save(&p) {
-                log::warn!("tags save: {e}");
+    // If startup hit a transient read lock, retry loading before applying the edit so we don't
+    // overwrite the user's existing tags with an empty store.
+    if LOAD_FAILED.load(Ordering::Acquire)
+        && let Some(p) = path()
+    {
+        match TagStore::try_load(&p) {
+            Ok(store) => {
+                LOAD_FAILED.store(false, Ordering::Release);
+                cx.update_global::<Tags, _>(|t, _| t.0 = store);
+            }
+            Err(e) => {
+                log::warn!("tags reload still blocked ({e}); skipping disk write to preserve existing file");
+                cx.update_global::<Tags, _>(|t, _| f(&mut t.0));
+                cx.refresh_windows();
+                return;
             }
         }
-    });
+    }
+    cx.update_global::<Tags, _>(|t, _| f(&mut t.0));
+    let snapshot = cx.global::<Tags>().0.clone();
+    let gen = SAVE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    let _ = save_tx().send((gen, snapshot));
     cx.refresh_windows();
 }
 
