@@ -193,13 +193,22 @@ fn map_step<K>(out: TipOutput<K>) -> PopupStep<K> {
 }
 
 /// Logical size `(width, height)` for `item_tip_card` plus card padding and border.
+/// Accounts for wrapped value lines (e.g. long Size or Path rows) so the bottom rows are never clipped (#1528).
 pub fn estimate_card_size(title: &str, rows: &[(&'static str, String)], has_git: bool) -> (f32, f32) {
     let longest_row = rows.iter().map(|(l, v)| l.chars().count() + v.chars().count() + 4).max().unwrap_or(0);
     let chars = title.chars().count().max(longest_row);
     let w = (chars as f32 * 7.2 + 44.0).clamp(220.0, 360.0);
     let title_lines = ((title.chars().count() as f32 * 7.8) / (w - 36.0)).ceil().clamp(1.0, 3.0);
-    let row_count = rows.len() + usize::from(has_git);
-    let h = 20.0 + title_lines * 20.0 + if row_count > 0 { 17.0 + row_count as f32 * 20.0 } else { 0.0 };
+    let value_w = (w - 130.0).max(90.0);
+    let rows_h: f32 = rows
+        .iter()
+        .map(|(_, v)| {
+            let lines = ((v.chars().count() as f32 * 6.8) / value_w).ceil().clamp(1.0, 4.0);
+            lines * 16.0 + 4.0
+        })
+        .sum::<f32>()
+        + if has_git { 20.0 } else { 0.0 };
+    let h = 24.0 + title_lines * 20.0 + if rows_h > 0.0 { 17.0 + rows_h } else { 0.0 };
     (w, h.max(44.0))
 }
 
@@ -544,5 +553,17 @@ mod tests {
         let r = place_tip((3800, 1020), (300.0, 140.0), 1.0, work);
         assert!(r.right <= work.right && r.left >= work.left);
         assert!(r.bottom <= work.bottom && r.top >= work.top);
+    }
+
+    #[test]
+    fn estimate_card_size_grows_for_wrapped_rows() {
+        let short = vec![("Boyut", "12 KB".into()), ("Konum", r"C:\a".into())];
+        let wrapped = vec![
+            ("Boyut", "12.4 GB (13,314,398,617 bytes)".into()),
+            ("Konum", r"C:\Users\example\Documents\VeryLongFolderName\SubFolder\Nested".into()),
+        ];
+        let (_, h_short) = super::estimate_card_size("file.bin", &short, false);
+        let (_, h_wrapped) = super::estimate_card_size("file.bin", &wrapped, false);
+        assert!(h_wrapped > h_short + 16.0, "wrapped rows must increase tooltip height ({h_wrapped} vs {h_short})");
     }
 }

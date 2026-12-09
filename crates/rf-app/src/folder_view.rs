@@ -163,7 +163,8 @@ pub(crate) fn item_tip_card(
     let line = |label: SharedString, value: AnyElement| {
         h_flex()
             .items_start()
-            .gap_3()
+            .gap_2()
+            .pr(px(2.))
             .child(div().w(px(TIP_LABEL_W)).flex_shrink_0().text_color(p.text_tertiary).child(label))
             .child(div().flex_1().min_w_0().text_color(p.text_secondary).child(value))
     };
