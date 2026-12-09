@@ -51,9 +51,16 @@
   <sub>Lo desarrolla una sola persona. Si rustyfiles se vuelve tu gestor de archivos de cada día, cualquier apoyo ayuda.</sub>
 </p>
 
+> [!WARNING]
+> **Microsoft Defender y otros antivirus pueden marcar la descarga como troyano (por ejemplo "Trojan:Win32/Wacatac.B!ml"). Es un falso
+> positivo.** Es una estimación por aprendizaje automático sobre el pequeño lanzador que el instalador (Velopack) coloca junto a la
+> aplicación. Estamos trabajando en ello: la próxima versión sustituye ese lanzador por uno propio, compilado desde este repositorio, y
+> estamos esperando un certificado de firma de código de SignPath Foundation para firmar cada versión. Los archivos se han notificado a
+> Microsoft. Detalles y novedades en [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200).
+
 > [!IMPORTANT]
 > **Obtén rustyfiles solo desde las [Releases](https://github.com/gelenmedya/rustyfiles/releases) de este repositorio, desde
-> [rustyfiles.com](https://rustyfiles.com) (que enlaza aquí) o desde su [bucket de Scoop](https://github.com/gelenmedya/scoop-rustyfiles).**
+> [rustyfiles.com](https://rustyfiles.com) (que enlaza aquí), desde su [bucket de Scoop](https://github.com/gelenmedya/scoop-rustyfiles) o desde su [réplica en SourceForge](https://sourceforge.net/projects/rustyfiles/).**
 > Las copias instaladas se actualizan solas desde Releases. Sitios como rustyfiles.org y las copias de este repositorio en otras cuentas
 > no son míos, y la descarga que ofrecía rustyfiles.org no era nuestro archivo. Nadie de rustyfiles te pedirá que pegues un comando en
 > PowerShell ni en el cuadro Ejecutar para instalarlo o arreglarlo: un comentario o mensaje que lo haga es malware. GitHub muestra el SHA-256
@@ -374,7 +381,7 @@ Apple silicon e Intel, con macOS 26 (Tahoe). Se actualiza sola, igual que la app
 
 ## Instalación
 
-> **Descarga rustyfiles solo desde las Releases de este repositorio, [rustyfiles.com](https://rustyfiles.com), winget o Scoop.** rustyfiles.org y otros sitios parecidos no son nuestros: rustyfiles.org distribuye una copia con un minero de criptomonedas oculto ([#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)).
+> **Descarga rustyfiles solo desde las Releases de este repositorio, [rustyfiles.com](https://rustyfiles.com), winget, Scoop o [SourceForge](https://sourceforge.net/projects/rustyfiles/).** rustyfiles.org y otros sitios parecidos no son nuestros: rustyfiles.org distribuye una copia con un minero de criptomonedas oculto ([#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)).
 
 **Windows.** [Descargar rustyfiles-win-Setup.exe](https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Setup.exe)
 (unos 50 MB) y ábrelo. Si Windows dice «Windows protegió su PC», haz clic en **Más información** y luego en

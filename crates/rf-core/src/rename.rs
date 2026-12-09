@@ -209,7 +209,8 @@ pub fn validate(name: &str) -> Result<(), RenameError> {
     if RESERVED.contains(&base.as_str()) {
         return Err(RenameError::Reserved);
     }
-    if name.chars().count() > 255 {
+    // Windows counts a name in UTF-16 units, not characters: 128 emoji are 256 units and cannot be made.
+    if name.encode_utf16().count() > 255 {
         return Err(RenameError::TooLong);
     }
     Ok(())
@@ -607,6 +608,16 @@ mod tests {
         let mut s = pat("keep", 1, 1);
         s.existing = vec!["KEEP".into()];
         assert_eq!(compute(&items(&["a"]), &s)[0], Err(RenameError::Exists));
+    }
+
+    /// Windows limits a name to 255 UTF-16 units, not 255 characters: 128 emoji are 256 units and
+    /// cannot be made, though they are only 128 characters. The organizer already counts units.
+    #[test]
+    fn a_name_too_long_in_utf16_units_is_refused() {
+        assert_eq!(validate(&"a".repeat(255)), Ok(()));
+        assert_eq!(validate(&"a".repeat(256)), Err(RenameError::TooLong));
+        assert_eq!(validate(&"😀".repeat(127)), Ok(()));
+        assert_eq!(validate(&"😀".repeat(128)), Err(RenameError::TooLong));
     }
 
     #[test]

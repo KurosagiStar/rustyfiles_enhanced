@@ -340,7 +340,7 @@ fn turn(item: Item, on: bool, cx: &mut App) {
     match item {
         Item::FileManager => in_background(cx, move || {
             let classes = rf_win::default_fm::CLASSES;
-            let exe = std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_default();
+            let exe = std::env::current_exe().map(|e| rf_win::package::launch_path(&e).display().to_string()).unwrap_or_default();
             let r = if on { rf_win::default_fm::enable(&exe, classes) } else { rf_win::default_fm::disable(classes) };
             if let Err(e) = r {
                 log::warn!("default file manager: {e:#}");
@@ -376,7 +376,7 @@ fn turn(item: Item, on: bool, cx: &mut App) {
         }),
         Item::Background => settings::update(cx, |s| s.run_in_background = on),
         Item::StartWithWindows => in_background(cx, move || {
-            if let Ok(exe) = std::env::current_exe() {
+            if let Ok(exe) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) {
                 if let Err(e) = rf_win::dialogs::set_start_with_windows(&exe, on) {
                     log::warn!("start with Windows: {e}");
                 }

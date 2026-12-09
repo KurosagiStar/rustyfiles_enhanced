@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "Tërhiqni seksionet për të rirenditur shiritin anësor, ose zgjidhni një seksion dhe përdorni Lëviz lart ose Lëviz poshtë.",
+"Move Up": "Lëviz lart",
+"Move Down": "Lëviz poshtë",
 "Mouse Button %@": "Butoni i miut %@",
 "Press a keyboard shortcut or click a mouse side button.": "Shtypni një shkurtore tastiere ose klikoni një buton anësor të miut.",
 "At the top of a drive too": "Edhe në rrënjën e diskut",

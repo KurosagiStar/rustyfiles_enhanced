@@ -27,6 +27,16 @@ enum SelfTest {
         try? "hello".write(to: a.appendingPathComponent("folder/inner/note.txt"), atomically: true, encoding: .utf8)
         let um = FileUndo.shared.manager
 
+        let sidebarOrder = AppSettings.defaultSidebarSectionOrder
+        check(AppSettings.normalizedSidebarSectionOrder([]) == sidebarOrder,
+              "a missing sidebar order keeps the original layout")
+        check(AppSettings.normalizedSidebarSectionOrder(["drives", "unknown", "drives"]) == [.drives, .libraries, .pinned, .cloud, .tree, .tags],
+              "the saved sidebar order skips duplicates and unknown sections and appends missing ones")
+        check(SidebarSectionOrderView.moving(sidebarOrder, from: 0, before: sidebarOrder.count) == Array(sidebarOrder.dropFirst()) + [.libraries]
+                && SidebarSectionOrderView.moving(sidebarOrder, from: 1, before: 0).first == .pinned
+                && SidebarSectionOrderView.moving(sidebarOrder, from: 1, before: 2) == sidebarOrder,
+              "a sidebar drop can move a section to either end or leave it in place")
+
         do {
             let folder = try Folder.open(path: a.path, column: .name, ascending: true, foldersFirst: true, showHidden: false)
             let tab = BrowserTab(url: a)
@@ -53,6 +63,21 @@ enum SelfTest {
         } catch {
             check(false, "directory loading regression fixture opens: \(error)")
         }
+
+        let permissionList = FileListController()
+        let permissionHost = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        permissionList.card.frame = permissionHost.bounds
+        permissionHost.addSubview(permissionList.card)
+        permissionList.show(error: "Test permission error", at: a, needsAccess: true)
+        permissionList.card.needsLayout = true
+        permissionList.card.layoutSubtreeIfNeeded()
+        let privacyButton = permissionList.card.subviews.compactMap { $0 as? ClosureButton }
+            .first { $0.title == String(localized: "Open Privacy Settings") }
+        let buttonHit = privacyButton.map { button in
+            let center = NSPoint(x: button.frame.midX, y: button.frame.midY)
+            return permissionList.card.hitTest(permissionHost.convert(center, from: permissionList.card)) === button
+        }
+        check(buttonHit == true, "the privacy settings button receives hits above the file view")
 
         check(AppSettings.normalizedPackageExtension(" .APP ") == "app" && AppSettings.normalizedPackageExtension("xcodeproj") == "xcodeproj",
               "package extension entries normalize case and accept an optional leading dot")

@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "Húzza a szakaszokat az oldalsáv átrendezéséhez, vagy jelöljön ki egyet, és használja a Feljebb vagy Lejjebb gombot.",
+"Move Up": "Feljebb",
+"Move Down": "Lejjebb",
 "Mouse Button %@": "%@. egérgomb",
 "Press a keyboard shortcut or click a mouse side button.": "Nyomjon meg egy billentyűparancsot, vagy kattintson az egér oldalsó gombjával.",
 "At the top of a drive too": "A meghajtó gyökerében is",

@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "გადაათრიეთ სექციები გვერდითი ზოლის რიგის შესაცვლელად, ან აირჩიეთ სექცია და გამოიყენეთ „ზემოთ“ ან „ქვემოთ“.",
+"Move Up": "ზემოთ",
+"Move Down": "ქვემოთ",
 "Mouse Button %@": "მაუსის ღილაკი %@",
 "Press a keyboard shortcut or click a mouse side button.": "დააჭირეთ კლავიატურის მალსახმობს ან მაუსის გვერდით ღილაკს.",
 "At the top of a drive too": "დისკის ზედა დონეზეც",

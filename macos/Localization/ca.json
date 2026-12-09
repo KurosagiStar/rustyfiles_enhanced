@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "Arrossegueu les seccions per reordenar la barra lateral, o seleccioneu una secció i feu servir Puja o Baixa.",
+"Move Up": "Puja",
+"Move Down": "Baixa",
 "Mouse Button %@": "Botó del ratolí %@",
 "Press a keyboard shortcut or click a mouse side button.": "Premeu una drecera de teclat o feu clic a un botó lateral del ratolí.",
 "At the top of a drive too": "També a l’arrel d’una unitat",

@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "اسحب الأقسام لإعادة ترتيب الشريط الجانبي، أو حدد قسمًا واستخدم «نقل لأعلى» أو «نقل لأسفل».",
+"Move Up": "نقل لأعلى",
+"Move Down": "نقل لأسفل",
 "Mouse Button %@": "زر الماوس %@",
 "Press a keyboard shortcut or click a mouse side button.": "اضغط اختصار لوحة مفاتيح أو انقر زرًا جانبيًا في الماوس.",
 "At the top of a drive too": "في أعلى القرص أيضًا",

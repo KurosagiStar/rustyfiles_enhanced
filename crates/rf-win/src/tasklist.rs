@@ -190,6 +190,45 @@ fn task_of(h: HWND) -> Option<Task> {
     }
 }
 
+/// The processes that show a taskbar window and run `exe` (compared without case). Unlike [`tasks`] it asks nothing of the windows
+/// themselves: no title (`GetWindowTextLengthW` sends a message to the window's thread) and no property store, only the style, the
+/// size, the cloak and the process, so a window that does not answer cannot hold it up.
+///
+/// WHY (issue 1711): the update window waits for the updated app's window with this. Through [`tasks`] one check never came back
+/// while some window did not answer, and the update window stayed on screen past its two minutes until the foreground changed.
+pub fn processes_with_task_windows(exe: &std::path::Path) -> Vec<u32> {
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+        let out = unsafe { &mut *(l.0 as *mut Vec<u32>) };
+        unsafe {
+            if !IsWindowVisible(h).as_bool() {
+                return BOOL(1);
+            }
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+            let has_owner = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
+            if !style_is_task(has_owner, ex) || cloaked(h) {
+                return BOOL(1);
+            }
+            let mut r = RECT::default();
+            let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(h, &mut r);
+            if !IsIconic(h).as_bool() && (r.right - r.left <= 0 || r.bottom - r.top <= 0) {
+                return BOOL(1);
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid != 0 && !out.contains(&pid) {
+                out.push(pid);
+            }
+        }
+        BOOL(1)
+    }
+    let mut pids: Vec<u32> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut pids as *mut Vec<u32> as isize));
+    }
+    let want = exe.to_string_lossy().to_lowercase();
+    pids.into_iter().filter(|&pid| exe_of(pid).is_some_and(|e| e.to_string_lossy().to_lowercase() == want)).collect()
+}
+
 /// The current task windows, in Z order (the active one first).
 pub fn tasks() -> Vec<Task> {
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {

@@ -4,8 +4,10 @@
   {{...}} values: the identity name and publisher come from Partner Center ("Product identity"), the version is the release's in
   four parts, the architecture x64 or arm64.
 
-  First version: the features that write the user's registry (default file manager, Open/Save dialogs, the shell switch, the
-  HyperDownload browser hosts) do not reach Windows from inside the package yet; see the design note for how each one is done.
+  Registry and file-system write virtualization are off (desktop6, with the restricted capability unvirtualizedResources), as a
+  desktop file manager needs: the default file manager, Start with Windows, the Open/Save dialogs and the browser add-on's host
+  write the user's real registry and %LocalAppData%, and the paths they write are the app execution alias's, which stays the same
+  across Store updates (rf_win::package::launch_path). The Windows shell switch is hidden in this edition.
 -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -13,8 +15,9 @@
   xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
   xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
   xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap3 uap5 desktop rescap">
+  IgnorableNamespaces="uap uap3 uap5 desktop desktop6 rescap">
 
   <Identity Name="{{NAME}}" Publisher="{{PUBLISHER}}" Version="{{VERSION}}" ProcessorArchitecture="{{ARCH}}" />
 
@@ -22,6 +25,8 @@
     <DisplayName>rustyfiles</DisplayName>
     <PublisherDisplayName>{{PUBLISHER_DISPLAY}}</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
+    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
+    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
   </Properties>
 
   <Dependencies>
@@ -31,6 +36,53 @@
   <Resources>
     <Resource Language="en-us" />
     <Resource Language="tr-tr" />
+    <Resource Language="af-ZA" />
+    <Resource Language="ar-SA" />
+    <Resource Language="be-BY" />
+    <Resource Language="bg-BG" />
+    <Resource Language="ca-ES" />
+    <Resource Language="cs-CZ" />
+    <Resource Language="da-DK" />
+    <Resource Language="de-DE" />
+    <Resource Language="el-GR" />
+    <Resource Language="en-GB" />
+    <Resource Language="es-419" />
+    <Resource Language="es-ES" />
+    <Resource Language="fa-IR" />
+    <Resource Language="fi-FI" />
+    <Resource Language="fil-PH" />
+    <Resource Language="fr-FR" />
+    <Resource Language="he-IL" />
+    <Resource Language="hi-IN" />
+    <Resource Language="hr-HR" />
+    <Resource Language="hu-HU" />
+    <Resource Language="hy-AM" />
+    <Resource Language="id-ID" />
+    <Resource Language="it-IT" />
+    <Resource Language="ja-JP" />
+    <Resource Language="ka-GE" />
+    <Resource Language="km-KH" />
+    <Resource Language="ko-KR" />
+    <Resource Language="lt-LT" />
+    <Resource Language="lv-LV" />
+    <Resource Language="ms-MY" />
+    <Resource Language="nb-NO" />
+    <Resource Language="nl-NL" />
+    <Resource Language="pl-PL" />
+    <Resource Language="pt-BR" />
+    <Resource Language="pt-PT" />
+    <Resource Language="ro-RO" />
+    <Resource Language="ru-RU" />
+    <Resource Language="sk-SK" />
+    <Resource Language="sq-AL" />
+    <Resource Language="sr-Cyrl-RS" />
+    <Resource Language="sv-SE" />
+    <Resource Language="ta-IN" />
+    <Resource Language="th-TH" />
+    <Resource Language="uk-UA" />
+    <Resource Language="vi-VN" />
+    <Resource Language="zh-CN" />
+    <Resource Language="zh-TW" />
   </Resources>
 
   <Applications>
@@ -60,11 +112,11 @@
   </Applications>
 
   <Capabilities>
-    <Capability Name="internetClient" />
-    <Capability Name="privateNetworkClientServer" />
     <!-- a desktop program: the whole file system, the admin helper (rf-elevate) -->
     <rescap:Capability Name="runFullTrust" />
     <rescap:Capability Name="broadFileSystemAccess" />
     <rescap:Capability Name="allowElevation" />
+    <!-- with the two desktop6 switches above: the registry and %LocalAppData% writes reach Windows, not a private copy -->
+    <rescap:Capability Name="unvirtualizedResources" />
   </Capabilities>
 </Package>

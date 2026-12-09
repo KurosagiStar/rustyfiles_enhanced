@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "Перетягуйте розділи, щоб змінити порядок бічної панелі, або виберіть розділ і скористайтеся «Вгору» чи «Вниз».",
+"Move Up": "Вгору",
+"Move Down": "Вниз",
 "Mouse Button %@": "Кнопка миші %@",
 "Press a keyboard shortcut or click a mouse side button.": "Натисніть сполучення клавіш або бічну кнопку миші.",
 "At the top of a drive too": "І в корені диска",

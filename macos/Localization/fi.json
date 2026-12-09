@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "Järjestä sivupalkki vetämällä osioita, tai valitse osio ja käytä Siirrä ylös- tai Siirrä alas -painiketta.",
+"Move Up": "Siirrä ylös",
+"Move Down": "Siirrä alas",
 "Mouse Button %@": "Hiiren painike %@",
 "Press a keyboard shortcut or click a mouse side button.": "Paina pikanäppäintä tai napsauta hiiren sivupainiketta.",
 "At the top of a drive too": "Myös aseman juuressa",

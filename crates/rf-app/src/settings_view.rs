@@ -4966,7 +4966,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             t!("Windows başladığında rustyfiles'ı aç"),
             None,
             switch("start-win", p, start_on, move |window, _| {
-                if let Ok(exe) = std::env::current_exe() {
+                if let Ok(exe) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) {
                     if let Err(e) = rf_win::dialogs::set_start_with_windows(&exe, !start_on) {
                         log::warn!("start with Windows: {e}");
                     }
@@ -5125,7 +5125,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             t!("Varsayılan dosya yöneticisi olarak ayarla"),
             Some(t!("Klasörler, Win+E ve Dosya Gezgini'nin kendisi (aramadan ya da kısayolundan açılsa da) rustyfiles ile açılır. Yalnızca bu kullanıcı için; istediğiniz an geri alınır.")),
             switch("dfm", p, dfm_on, move |window, _| {
-                let exe = std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_default();
+                let exe = std::env::current_exe().map(|e| rf_win::package::launch_path(&e).display().to_string()).unwrap_or_default();
                 std::thread::spawn(move || {
                     let classes = rf_win::default_fm::CLASSES;
                     let r = if dfm_on { rf_win::default_fm::disable(classes) } else { rf_win::default_fm::enable(&exe, classes) };
@@ -5177,7 +5177,9 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     // rustyfiles as the Windows shell from the next sign-in (experimental): the per-user Winlogon Shell value names the guard, which
     // gives Explorer back on its own when the shell cannot run (rf_win::shell_switch). Only an installed copy has the guard.
     part_at(out.len(), Sub::Integration);
-    if let Some(guard) = std::env::current_exe().ok().and_then(|e| rf_win::shell_switch::guard_next_to(&e)) {
+    // (not in the Store edition: Winlogon would have to start the guard from the package's folder, which changes with every Store
+    // update, and a sign-in whose shell is gone falls back to Explorer only through that same guard)
+    if let Some(guard) = std::env::current_exe().ok().and_then(|e| rf_win::shell_switch::guard_next_to(&e)).filter(|_| !rf_win::package::is_packaged()) {
         let on = rf_win::shell_switch::is_on(&guard);
         out.push(card(
             p,
@@ -5228,7 +5230,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             text.push_str(t!("Bu program artık bulunamıyor, bu yüzden klasörler açılmıyor olabilir (\"Uygulama bulunamadı\")."));
         }
         let take = button("dfm-take-over", p, t!("Yine de rustyfiles kullansın"), |window, _| {
-            let exe = std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_default();
+            let exe = std::env::current_exe().map(|e| rf_win::package::launch_path(&e).display().to_string()).unwrap_or_default();
             std::thread::spawn(move || {
                 let classes = rf_win::default_fm::CLASSES;
                 // (its values are kept and put back when the default file manager is turned off)

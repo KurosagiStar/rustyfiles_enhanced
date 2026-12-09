@@ -315,7 +315,7 @@ fn dialog_copy(root: &std::path::Path) -> Option<String> {
         std::fs::copy(&src, &part).ok()?;
         std::fs::rename(&part, &dst).ok()?;
     }
-    let _ = std::fs::write(dir.join("rustyfiles-exe.txt"), exe.display().to_string());
+    let _ = std::fs::write(dir.join("rustyfiles-exe.txt"), rf_win::package::launch_path(&exe).display().to_string());
     Some(dst.display().to_string())
 }
 
@@ -913,7 +913,7 @@ pub fn main() {
         // default file manager whose registered exe vanished (moved / rebuilt elsewhere):
         // re-point it here, or Windows can't open any folder. Not from test instances.
         if registers {
-            if let Ok(me) = std::env::current_exe() {
+            if let Ok(me) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) {
                 if rf_win::default_fm::heal(&me.display().to_string(), rf_win::default_fm::CLASSES) {
                     log::warn!("default file manager re-registered to {}", me.display());
                 }

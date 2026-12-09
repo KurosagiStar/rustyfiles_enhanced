@@ -104,27 +104,15 @@ fn exe_from_args(args: impl IntoIterator<Item = String>) -> Option<PathBuf> {
     args.into_iter().find_map(|a| a.strip_prefix("--exe=").map(PathBuf::from)).filter(|p| !p.as_os_str().is_empty())
 }
 
-fn normalize_exe_path(path: &std::path::Path) -> String {
-    let s = path.to_string_lossy();
-    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
-    stripped.to_lowercase()
-}
-
-/// Taskbar windows of the installed rustyfiles, by process.
+/// The processes of the installed rustyfiles that show a taskbar window (a check that waits on no window: issue 1711).
 fn installed_windows() -> Vec<u32> {
     let Some(exe) = installed_exe() else { return Vec::new() };
-    let exe = normalize_exe_path(&exe);
-    rf_win::tasklist::tasks()
-        .into_iter()
-        .filter(|t| t.exe.as_ref().is_some_and(|e| normalize_exe_path(e) == exe))
-        .map(|t| t.pid)
-        .collect()
+    rf_win::tasklist::processes_with_task_windows(&exe)
 }
 
 /// Shows the window until the updated rustyfiles has one of its own.
 pub fn run() {
     let before = installed_windows();
-    let started = Instant::now();
     gpui_kit::application().run(move |cx| {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(W), px(H)), cx))),
@@ -178,7 +166,14 @@ pub fn run() {
             }
         })
         .detach();
-        let view_for_quit = view;
+        // The two minutes are kept by a timer of their own: they were counted only after each check came back, and a check that
+        // never came back kept the window on screen until something else took the foreground (issue 1711).
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(GIVE_UP).await;
+            log::warn!("update splash: no window of the updated app after {} s; closing", GIVE_UP.as_secs());
+            let _ = cx.update(|cx| cx.quit());
+        })
+        .detach();
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(300)).await;
@@ -187,18 +182,10 @@ pub fn run() {
                     .background_executor()
                     .spawn(async move { installed_windows().into_iter().any(|pid| !before.contains(&pid)) })
                     .await;
-                if done || started.elapsed() > GIVE_UP {
+                if done {
                     // a moment for the new window to draw before this one goes
                     cx.background_executor().timer(Duration::from_millis(400)).await;
-                    // Issue #1711: remove the popup window explicitly before quitting, and arm a short
-                    // watchdog so the temporary splash process can never linger if the Windows message
-                    // loop waits for an external activation event.
-                    let _ = view_for_quit.update(cx, |_, window, _| window.remove_window());
                     let _ = cx.update(|cx| cx.quit());
-                    std::thread::spawn(|| {
-                        std::thread::sleep(Duration::from_secs(1));
-                        std::process::exit(0);
-                    });
                     break;
                 }
             }
@@ -230,13 +217,6 @@ pub fn launch() -> Option<std::process::Child> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn normalize_exe_path_strips_verbatim_prefix_and_lowercases() {
-        let a = std::path::Path::new(r"\\?\C:\Users\Me\AppData\Local\rustyfiles\current\RustyFiles.exe");
-        let b = std::path::Path::new(r"c:\users\me\appdata\local\rustyfiles\current\rustyfiles.exe");
-        assert_eq!(super::normalize_exe_path(a), super::normalize_exe_path(b));
-    }
-
     #[test]
     fn the_splash_waits_for_the_exe_it_was_started_for() {
         let args = ["x.exe", "--update-splash", r"--exe=D:\Tools\rustyfiles\current\rustyfiles.exe"].map(String::from);

@@ -180,6 +180,20 @@ fn unc_share_root(p: &Path) -> Option<PathBuf> {
     (!server.is_empty() && !share.is_empty() && !share.contains('\\')).then(|| PathBuf::from(format!(r"\\{server}")))
 }
 
+/// A pinned folder's label: [`display_name`], except that a share root (`\\server\docker`) is called by its share's name, the
+/// way Explorer's Quick access does. `Path::file_name` has nothing for a share root, so the label used to be the whole path (discussion 1581).
+pub fn pin_name(p: &Path) -> String {
+    let share = p.to_str().and_then(|s| {
+        let rest = s.trim_end_matches('\\').strip_prefix(r"\\")?;
+        if rest.starts_with(['?', '.']) {
+            return None;
+        }
+        let (server, share) = rest.split_once('\\')?;
+        (!server.is_empty() && !share.is_empty() && !share.contains('\\')).then(|| share.to_string())
+    });
+    share.unwrap_or_else(|| display_name(p))
+}
+
 /// "C:\" → "C:", "C:\Users\x" → "x"; on Unix "/" stays "/".
 pub fn display_name(p: &Path) -> String {
     match p.file_name() {
@@ -407,6 +421,17 @@ mod tests {
             Some(Location::Path("C:\\".into()))
         );
         assert_eq!(display_name(Path::new("C:\\")), "C:");
+    }
+
+    #[test]
+    fn a_pinned_share_root_is_called_by_its_share() {
+        // (discussion 1581: the pin read "\\DXP6800PRO-314B\docker")
+        assert_eq!(pin_name(Path::new(r"\\DXP6800PRO-314B\docker")), "docker");
+        assert_eq!(pin_name(Path::new(r"\\nas\media\")), "media");
+        // deeper folders, drives and device paths keep display_name's answer
+        assert_eq!(pin_name(Path::new(r"\\nas\media\Films")), display_name(Path::new(r"\\nas\media\Films")));
+        assert_eq!(pin_name(Path::new(r"\\?\C:\x")), display_name(Path::new(r"\\?\C:\x")));
+        assert_eq!(pin_name(Path::new(r"\\nas")), display_name(Path::new(r"\\nas")));
     }
 }
 

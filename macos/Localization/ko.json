@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "섹션을 드래그해 사이드바 순서를 바꾸거나, 섹션을 선택하고 위로 이동 또는 아래로 이동을 사용하세요.",
+"Move Up": "위로 이동",
+"Move Down": "아래로 이동",
 "Mouse Button %@": "마우스 버튼 %@",
 "Press a keyboard shortcut or click a mouse side button.": "키보드 단축키를 누르거나 마우스 측면 버튼을 클릭하세요.",
 "At the top of a drive too": "드라이브 최상위에서도",

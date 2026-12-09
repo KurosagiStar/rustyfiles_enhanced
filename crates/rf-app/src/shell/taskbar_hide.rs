@@ -216,6 +216,9 @@ fn start(cx: &mut App) {
             }
             cx.set_global(Hiding { hider, fully_hidden });
             crate::dock::parts_status::note(Part::Taskbar, None);
+            // while the taskbar is hidden, Explorer's answer points at a button nobody can see: the dock's shell
+            // hook drops the native flight instead, so a minimized window fades rather than flies there
+            rf_win::dock::attention::suppress_min_rect(true);
         }
         Err(e) => {
             log::warn!("taskbar hiding could not start: {e}");
@@ -245,6 +248,8 @@ pub fn fault(cx: &App) -> Option<taskbar_hide::Fault> {
 /// The setting went off: the taskbar comes back, off the interface thread.
 fn turn_off(cx: &mut App) {
     crate::dock::parts_status::note(Part::Taskbar, None);
+    // the taskbar is coming back: Explorer's answer is the right one again
+    rf_win::dock::attention::suppress_min_rect(false);
     let Hiding { hider, .. } = cx.remove_global::<Hiding>();
     hider.set_wanted(false);
     let dir = state_dir();
@@ -276,6 +281,8 @@ pub fn release_autohide_now() {
 /// The host is shutting down: the taskbar is shown again before anything else is torn down. Waits for the thread for three seconds
 /// at most; what it did not finish is the guard's to finish.
 pub fn stop(cx: &mut App) {
+    // (also when the hide was already turned off, so that a hook left answering TRUE does not outlive the hide)
+    rf_win::dock::attention::suppress_min_rect(false);
     if !cx.has_global::<Hiding>() {
         return;
     }

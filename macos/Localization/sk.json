@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "Presúvaním sekcií zmeníte poradie bočného panela, alebo vyberte sekciu a použite Posunúť nahor či Posunúť nadol.",
+"Move Up": "Posunúť nahor",
+"Move Down": "Posunúť nadol",
 "Mouse Button %@": "Tlačidlo myši %@",
 "Press a keyboard shortcut or click a mouse side button.": "Stlačte klávesovú skratku alebo kliknite bočným tlačidlom myši.",
 "At the top of a drive too": "Aj v koreni disku",

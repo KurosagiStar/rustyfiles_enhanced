@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "Vilkite skyrius, kad pakeistumėte šoninės juostos tvarką, arba pasirinkite skyrių ir naudokite Perkelti aukštyn ar Perkelti žemyn.",
+"Move Up": "Perkelti aukštyn",
+"Move Down": "Perkelti žemyn",
 "Mouse Button %@": "Pelės mygtukas %@",
 "Press a keyboard shortcut or click a mouse side button.": "Paspauskite spartųjį klavišą arba spustelėkite šoninį pelės mygtuką.",
 "At the top of a drive too": "Ir disko šaknyje",

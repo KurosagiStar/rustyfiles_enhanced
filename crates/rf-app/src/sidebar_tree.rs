@@ -198,6 +198,8 @@ pub struct SidebarTree {
     /// The open folder and the follow setting the model was last told about.
     followed: Option<(Option<PathBuf>, bool)>,
     watchers: HashMap<String, DirWatch>,
+    /// Typing a folder's first letters moves the keyboard to it, as in Explorer's tree and our file list (Discord, 2026-12-09).
+    typed: crate::shell::desktop::typeahead::TypeSelect,
     pending_watch: HashSet<String>,
     wanted: HashSet<String>,
     tx: mpsc::UnboundedSender<Msg>,
@@ -347,6 +349,7 @@ impl SidebarTree {
             selected_in_view: true,
             home: dirs::home_dir(),
             followed: None,
+            typed: Default::default(),
             watchers: HashMap::new(),
             pending_watch: HashSet::new(),
             wanted: HashSet::new(),
@@ -607,6 +610,31 @@ impl SidebarTree {
         if let Some(k) = plus_minus {
             cx.stop_propagation();
             self.apply_key(k, cx);
+            return;
+        }
+        // a letter or a digit (with Shift too) goes to the folder whose name starts with what was typed
+        if let Some(ch) = typed
+            && !ch.is_empty()
+            && ch.chars().all(|c| !c.is_control() && !c.is_whitespace())
+            && !matches!(key, "up" | "down" | "left" | "right" | "home" | "end" | "enter" | "escape" | "tab")
+        {
+            cx.stop_propagation();
+            let now = self.now();
+            let items: Vec<(NodeId, String)> = self
+                .model
+                .rows()
+                .iter()
+                .filter(|r| r.kind == rf_core::navtree::RowKind::Node)
+                .map(|r| (r.id, self.model.info(r, now).label.to_string()))
+                .collect();
+            let cursor = self.model.cursor_row().and_then(|i| self.model.rows().get(i)).map(|r| r.id);
+            if let Some(id) = self.typed.key(ch, now, &items, cursor.as_ref()) {
+                self.model.set_cursor(id);
+                if let Some(row) = self.model.cursor_row() {
+                    self.goal = Some(Goal { row, centre: false, tries: 2 });
+                }
+                cx.notify();
+            }
             return;
         }
         if m.shift {

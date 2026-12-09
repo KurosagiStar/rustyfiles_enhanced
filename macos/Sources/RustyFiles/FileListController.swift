@@ -248,7 +248,6 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         message.font = Metrics.textSm
         message.textColor = .secondaryLabelColor
         message.isHidden = true
-        if card.subviews.contains(privacyButton) { privacyButton.isHidden = true }
 
         [commandBar, header, scroll, tileScroll, status, message, previewPane, previewHandle, shelfPane].forEach(card.addSubview)
         for col in millerLeft + [millerNext] {
@@ -484,6 +483,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
             }
         }
         message.frame = NSRect(x: 40, y: top + 40, width: b.width - 80, height: 80)
+        layoutPrivacyButton()
         settingsView?.frame = card.bounds
         homeView?.frame = card.bounds
         diskView?.frame = card.bounds
@@ -909,9 +909,16 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         let b = ClosureButton(title: String(localized: "Open Privacy Settings")) { TrashBin.openPrivacySettings() }
         b.bezelStyle = .push
         b.isHidden = true
-        card.addSubview(b)
+        // The transparent file scroll views still hit-test, so the button must sit above them.
+        card.addSubview(b, positioned: .above, relativeTo: nil)
         return b
     }()
+
+    private func layoutPrivacyButton() {
+        guard !privacyButton.isHidden else { return }
+        privacyButton.sizeToFit()
+        privacyButton.frame.origin = NSPoint(x: message.frame.midX - privacyButton.frame.width / 2, y: message.frame.maxY + 8)
+    }
 
     /// Keep drawing the old rows, but stop exposing their model to commands immediately.
     func holdWhileLoading() {
@@ -954,8 +961,7 @@ final class FileListController: NSObject, NSTableViewDataSource, NSTableViewDele
         selectFirstIn = nil
         defer {
             privacyButton.isHidden = !needsAccess
-            privacyButton.sizeToFit()
-            privacyButton.frame.origin = NSPoint(x: (card.bounds.width - privacyButton.frame.width) / 2, y: message.frame.maxY + 8)
+            layoutPrivacyButton()
         }
         displayedFolder = nil
         archive = nil

@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "Faites glisser les sections pour réordonner la barre latérale, ou sélectionnez-en une et utilisez Monter ou Descendre.",
+"Move Up": "Monter",
+"Move Down": "Descendre",
 "Mouse Button %@": "Bouton de souris %@",
 "Press a keyboard shortcut or click a mouse side button.": "Appuyez sur un raccourci clavier ou cliquez sur un bouton latéral de la souris.",
 "At the top of a drive too": "Aussi à la racine d’un disque",

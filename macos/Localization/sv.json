@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "Dra avsnitt för att ändra ordningen i sidofältet, eller markera ett avsnitt och använd Flytta upp eller Flytta ned.",
+"Move Up": "Flytta upp",
+"Move Down": "Flytta ned",
 "Mouse Button %@": "Musknapp %@",
 "Press a keyboard shortcut or click a mouse side button.": "Tryck på ett kortkommando eller klicka med en sidoknapp på musen.",
 "At the top of a drive too": "Även överst på en enhet",

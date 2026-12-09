@@ -51,8 +51,13 @@
   <sub>一人で開発しています。rustyfiles が毎日使うファイルマネージャーになったら、ぜひ支援をご検討ください。</sub>
 </p>
 
+> [!WARNING]
+> **Microsoft Defender などのウイルス対策ソフトが、ダウンロードしたファイルをトロイの木馬（例: "Trojan:Win32/Wacatac.B!ml"）として検出することがあります。これは誤検知です。**
+> 機械学習による推定で、インストーラー（Velopack）がアプリの横に置く小さなランチャーが対象です。現在対応中です。次のバージョンではこのランチャーを、このリポジトリからビルドした独自のものに置き換えます。
+> また、すべてのリリースに署名するため、SignPath Foundation のコード署名証明書を待っています。ファイルは Microsoft に報告済みです。詳細と最新情報は [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200) をご覧ください。
+
 > [!IMPORTANT]
-> **rustyfiles は、このリポジトリの [Releases](https://github.com/gelenmedya/rustyfiles/releases)、[rustyfiles.com](https://rustyfiles.com)（ここにリンクしています）、または [Scoop バケット](https://github.com/gelenmedya/scoop-rustyfiles) からだけ入手してください。**
+> **rustyfiles は、このリポジトリの [Releases](https://github.com/gelenmedya/rustyfiles/releases)、[rustyfiles.com](https://rustyfiles.com)（ここにリンクしています）、[Scoop バケット](https://github.com/gelenmedya/scoop-rustyfiles)、または [SourceForge のミラー](https://sourceforge.net/projects/rustyfiles/) からだけ入手してください。**
 > インストール済みのものは Releases から自動で更新されます。rustyfiles.org などのサイトや、別のアカウントにあるこのリポジトリのコピーは私のものではなく、rustyfiles.org が提供したダウンロードは私たちのファイルではありませんでした。rustyfiles の誰も、インストールや修正のためにコマンドを PowerShell や「ファイル名を指定して実行」に貼り付けるよう求めることはありません。そうするコメントやメッセージはマルウェアです。GitHub は各リリースファイルの SHA-256 をファイルの横に表示し、すべてのリリースのノートは VirusTotal のスキャン結果で終わります。
 
 <p align="center">
@@ -296,7 +301,7 @@ rustyfiles 独自のダウンロードマネージャーで、アドオンです
 
 ## インストール
 
-> **rustyfiles は、このリポジトリの Releases、[rustyfiles.com](https://rustyfiles.com)、winget、Scoop からのみダウンロードしてください。** rustyfiles.org などの似たサイトは私たちのものではありません。rustyfiles.org は隠れた暗号資産マイナー入りのコピーを配布しています（[#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)）。
+> **rustyfiles は、このリポジトリの Releases、[rustyfiles.com](https://rustyfiles.com)、winget、Scoop、[SourceForge](https://sourceforge.net/projects/rustyfiles/) からのみダウンロードしてください。** rustyfiles.org などの似たサイトは私たちのものではありません。rustyfiles.org は隠れた暗号資産マイナー入りのコピーを配布しています（[#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)）。
 
 **Windows。** [rustyfiles-win-Setup.exe をダウンロード](https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Setup.exe)（約 50 MB）して開きます。Windows に「Windows によって PC が保護されました」と表示されたら、**詳細情報** をクリックしてから **実行** をクリックしてください。インストーラーはまだコード署名されておらず、すべてのリリースは [VirusTotal](https://www.virustotal.com) でスキャンされています（レポートはリリースノートの末尾にリンクされています）。rustyfiles は自動で開き、スタートメニューに入ります。管理者パスワードは不要で、更新はバックグラウンドで静かにインストールされます。
 

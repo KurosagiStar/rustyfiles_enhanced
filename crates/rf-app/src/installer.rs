@@ -55,7 +55,7 @@ pub fn startup() {
 /// Registrations that are on follow this install: the default file manager, DirectLook's start
 /// with Windows, and the Open/Save dialog DLL (a per-build copy).
 fn after_install_or_update() {
-    let Ok(me) = std::env::current_exe() else { return };
+    let Ok(me) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) else { return };
     if rf_win::default_fm::is_enabled(rf_win::default_fm::CLASSES) {
         let _ = rf_win::default_fm::enable(&me.display().to_string(), rf_win::default_fm::CLASSES);
     }
@@ -618,7 +618,7 @@ fn first_start_defaults(cx: &mut gpui_kit::App) {
                 if !takes_over_at_first_start(portable, other) {
                     return false;
                 }
-                let Ok(exe) = std::env::current_exe() else { return false };
+                let Ok(exe) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) else { return false };
                 if let Err(e) = rf_win::default_fm::enable(&exe.display().to_string(), classes) {
                     log::warn!("first start: default file manager: {e:#}");
                     return false;

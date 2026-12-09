@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "גררו מקטעים כדי לשנות את סדר סרגל הצד, או בחרו מקטע והשתמשו ב״העבר למעלה״ או ״העבר למטה״.",
+"Move Up": "העבר למעלה",
+"Move Down": "העבר למטה",
 "Mouse Button %@": "לחצן עכבר %@",
 "Press a keyboard shortcut or click a mouse side button.": "הקישו קיצור מקלדת או לחצו על לחצן צד של העכבר.",
 "At the top of a drive too": "גם בשורש של כונן",

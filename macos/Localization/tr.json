@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "Kenar çubuğunu yeniden sıralamak için bölümleri sürükleyin ya da bir bölüm seçip Yukarı Taşı veya Aşağı Taşı'yı kullanın.",
+"Move Up": "Yukarı Taşı",
+"Move Down": "Aşağı Taşı",
 "Mouse Button %@": "Fare Düğmesi %@",
 "Press a keyboard shortcut or click a mouse side button.": "Bir klavye kısayoluna basın ya da farenin yan düğmesine tıklayın.",
 "At the top of a drive too": "Sürücünün en üstünde de",

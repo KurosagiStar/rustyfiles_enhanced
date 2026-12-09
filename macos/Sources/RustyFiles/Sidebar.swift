@@ -181,7 +181,7 @@ final class SidebarView: FlippedView {
     }
 
     @objc private func settingsChanged(_ note: Notification) {
-        if ["sidebarHidden", "sidebarFolded", "sidebarTree", "tagList", "hiddenPlaces", "sidebarDriveSpace", "compactSidebar", "sidebarTextPercent"].contains(AppSettings.changedKey(note)) { reload() }
+        if ["sidebarSectionOrder", "sidebarHidden", "sidebarFolded", "sidebarTree", "tagList", "hiddenPlaces", "sidebarDriveSpace", "compactSidebar", "sidebarTextPercent"].contains(AppSettings.changedKey(note)) { reload() }
     }
 
     @available(*, unavailable)
@@ -211,64 +211,60 @@ final class SidebarView: FlippedView {
             if expanded { items += rows() }
         }
 
-        // under Home, the two folders a Mac user goes to that Finder's sidebar hides or buries
-        if AppSettings.showsSection(.libraries) {
-            if !AppSettings.hidesPlace(URL(fileURLWithPath: "/Applications")) {
-                items.append(Item(kind: .place, title: fm.displayName(atPath: "/Applications"), icon: "app-window-mac", url: URL(fileURLWithPath: "/Applications")))
-            }
-            if let lib = fm.urls(for: .libraryDirectory, in: .userDomainMask).first, !AppSettings.hidesPlace(lib) {
-                items.append(Item(kind: .place, title: String(localized: "Library"), icon: "library", url: lib))
-            }
-        }
-        if AppSettings.showsSection(.pinned) {
-            addSection(.pinned, String(localized: "Pinned")) {
-                Pins.load().map { Item(kind: .pinned, title: fm.displayName(atPath: $0.path), icon: Self.placeIcon($0), url: $0) }
-            }
-        }
-        // iCloud Drive and the File Provider folders (Dropbox, Google Drive, OneDrive, Box…)
-        if AppSettings.showsSection(.cloud) {
-            let clouds = Self.cloudPlaces()
-            if !clouds.isEmpty {
-                addSection(.cloud, String(localized: "Cloud")) {
-                    clouds.map { Item(kind: .cloud, title: $0.title, icon: "cloud", url: $0.url) }
+        for section in AppSettings.sidebarSectionOrder where AppSettings.showsSection(section) {
+            switch section {
+            case .libraries:
+                if !AppSettings.hidesPlace(URL(fileURLWithPath: "/Applications")) {
+                    items.append(Item(kind: .place, title: fm.displayName(atPath: "/Applications"), icon: "app-window-mac", url: URL(fileURLWithPath: "/Applications")))
                 }
-            }
-        }
-        let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeIsLocalKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey]
-        // no .skipHiddenVolumes: macOS hides browsable volumes from that list, e.g. virtiofs
-        // shared folders (issue 1023) - filter on volumeIsBrowsable ourselves instead
-        let volumes = (fm.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: []) ?? [])
-            .filter { (try? $0.resourceValues(forKeys: [.volumeIsBrowsableKey]))?.volumeIsBrowsable ?? false }
-        if !volumes.isEmpty, AppSettings.showsSection(.drives) {
-            addSection(.drives, String(localized: "Drives")) {
-                volumes.filter { !AppSettings.hidesPlace($0) }.map { v in
-                    let values = try? v.resourceValues(forKeys: Set(keys))
-                    let icon = values?.volumeIsLocal == false ? "server" : "hard-drive"
-                    var item = Item(kind: .drive, title: values?.volumeLocalizedName ?? v.lastPathComponent, icon: icon, url: v)
-                    // a usage bar under the name (red above 90 %); a server that does not answer gets none
-                    if values?.volumeIsLocal != false, let total = values?.volumeTotalCapacity, total > 0, let free = values?.volumeAvailableCapacity {
-                        let used = max(total - free, 0)
-                        item.used = Double(used) / Double(total)
-                        item.space = "\(formatSize(bytes: UInt64(used))) / \(formatSize(bytes: UInt64(total)))"
+                if let lib = fm.urls(for: .libraryDirectory, in: .userDomainMask).first, !AppSettings.hidesPlace(lib) {
+                    items.append(Item(kind: .place, title: String(localized: "Library"), icon: "library", url: lib))
+                }
+            case .pinned:
+                addSection(.pinned, String(localized: "Pinned")) {
+                    Pins.load().map { Item(kind: .pinned, title: fm.displayName(atPath: $0.path), icon: Self.placeIcon($0), url: $0) }
+                }
+            case .cloud:
+                let clouds = Self.cloudPlaces()
+                if !clouds.isEmpty {
+                    addSection(.cloud, String(localized: "Cloud")) {
+                        clouds.map { Item(kind: .cloud, title: $0.title, icon: "cloud", url: $0.url) }
                     }
-                    item.ejectable = Self.isEjectable(v)
-                    return item
                 }
-            }
-        }
-        // the folder tree (Settings › Appearance › Sidebar sections)
-        if AppSettings.showsSection(.tree) {
-            addSection(.tree, String(localized: "Folders")) {
-                treeItems(fm.homeDirectoryForCurrentUser, depth: 0, icon: "house")
-                    + treeItems(URL(fileURLWithPath: "/"), depth: 0, title: (try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeLocalizedNameKey]).volumeLocalizedName) ?? "/", icon: "hard-drive")
-            }
-        }
-        // Tags (Settings › Appearance › Sidebar sections): a click lists what has the tag
-        if AppSettings.showsSection(.tags) {
-            let tags = TagStore.all
-            if !tags.isEmpty {
-                addSection(.tags, String(localized: "Tags")) {
-                    tags.map { Item(kind: .tag, title: $0.name, icon: "tag", url: TagStore.url($0.name), color: TagStore.color($0.color)) }
+            case .drives:
+                let keys: [URLResourceKey] = [.volumeLocalizedNameKey, .volumeIsLocalKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey]
+                // no .skipHiddenVolumes: macOS hides browsable volumes from that list, e.g. virtiofs
+                // shared folders (issue 1023) - filter on volumeIsBrowsable ourselves instead
+                let volumes = (fm.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: []) ?? [])
+                    .filter { (try? $0.resourceValues(forKeys: [.volumeIsBrowsableKey]))?.volumeIsBrowsable ?? false }
+                if !volumes.isEmpty {
+                    addSection(.drives, String(localized: "Drives")) {
+                        volumes.filter { !AppSettings.hidesPlace($0) }.map { v in
+                            let values = try? v.resourceValues(forKeys: Set(keys))
+                            let icon = values?.volumeIsLocal == false ? "server" : "hard-drive"
+                            var item = Item(kind: .drive, title: values?.volumeLocalizedName ?? v.lastPathComponent, icon: icon, url: v)
+                            // a usage bar under the name (red above 90 %); a server that does not answer gets none
+                            if values?.volumeIsLocal != false, let total = values?.volumeTotalCapacity, total > 0, let free = values?.volumeAvailableCapacity {
+                                let used = max(total - free, 0)
+                                item.used = Double(used) / Double(total)
+                                item.space = "\(formatSize(bytes: UInt64(used))) / \(formatSize(bytes: UInt64(total)))"
+                            }
+                            item.ejectable = Self.isEjectable(v)
+                            return item
+                        }
+                    }
+                }
+            case .tree:
+                addSection(.tree, String(localized: "Folders")) {
+                    treeItems(fm.homeDirectoryForCurrentUser, depth: 0, icon: "house")
+                        + treeItems(URL(fileURLWithPath: "/"), depth: 0, title: (try? URL(fileURLWithPath: "/").resourceValues(forKeys: [.volumeLocalizedNameKey]).volumeLocalizedName) ?? "/", icon: "hard-drive")
+                }
+            case .tags:
+                let tags = TagStore.all
+                if !tags.isEmpty {
+                    addSection(.tags, String(localized: "Tags")) {
+                        tags.map { Item(kind: .tag, title: $0.name, icon: "tag", url: TagStore.url($0.name), color: TagStore.color($0.color)) }
+                    }
                 }
             }
         }

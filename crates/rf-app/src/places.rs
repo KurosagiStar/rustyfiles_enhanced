@@ -646,7 +646,7 @@ impl Places {
                     .map(|path| match known.iter().find(|(_, p)| *p == path) {
                         Some((k, _)) => Pinned { title: k.title().to_string(), path, icon: known_icon(*k) },
                         None => Pinned {
-                            title: rf_core::history::display_name(&path),
+                            title: rf_core::history::pin_name(&path),
                             path,
                             icon: L::Folder,
                         },

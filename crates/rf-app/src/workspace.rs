@@ -368,7 +368,7 @@ fn update_jump_list(places: &crate::places::Places) {
         }
         *last = Some((pins.clone(), recent.clone(), labels));
     }
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = std::env::current_exe().map(|e| rf_win::package::launch_path(&e)) else { return };
     // A run of changes is ONE write: of the last of them, a moment after it (`TURN` says which change is the last). WHY: the recent
     // folders can change several times within a second (nine times in five seconds in a user's log), every change started a write
     // on a thread of its own, and the writes collided ("unable to remove the file to be replaced", see `rf_win::jumplist::set`).

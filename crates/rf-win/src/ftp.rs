@@ -194,10 +194,32 @@ pub fn make_dir(dir_url: &str, name: &str) -> std::io::Result<()> {
     unsafe { FtpCreateDirectoryW(conn.0, PCWSTR(w.as_ptr())) }.map_err(|e| failed(crate::tr::tr("FTP klasör oluşturma"), e))
 }
 
+fn safe_leaf_name(name: &str) -> std::io::Result<&str> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.ends_with(['.', ' '])
+        || name.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
+    {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("unsafe FTP entry name: {name:?}")));
+    }
+    let stem = name.split('.').next().unwrap_or(name);
+    if matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    ) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("reserved FTP entry name: {name:?}")));
+    }
+    Ok(name)
+}
+
 /// Downloads `url` into the local folder `dest_dir` under its own name: a file, or a directory with all it holds. Returns what was made.
 pub fn download_into(url: &str, is_dir: bool, dest_dir: &Path) -> std::io::Result<std::path::PathBuf> {
     let u = parsed(url)?;
-    let name = u.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("ftp").to_string();
+    let raw_name = u.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("ftp");
+    let name = safe_leaf_name(raw_name)?.to_string();
     let (_s, conn) = connect(&u)?;
     let local = dest_dir.join(&name);
     fetch(&conn, &u.path, is_dir, &local, 0)?;
@@ -215,7 +237,13 @@ fn fetch(conn: &Handle, path: &str, is_dir: bool, local: &Path, depth: u32) -> s
     }
     std::fs::create_dir_all(local)?;
     for e in list_on(conn, path)? {
-        fetch(conn, &join(path, &e.name), e.is_dir(), &local.join(&*e.name), depth + 1)?;
+        // a name that could step out of the folder or that Windows cannot make is left out, the rest is still downloaded
+        // (one odd name on a Linux server, like "notes:1" or "aux.c", used to stop the whole download)
+        let Ok(leaf) = safe_leaf_name(&e.name) else {
+            log::warn!("ftp download: left out {:?} in {path}", e.name);
+            continue;
+        };
+        fetch(conn, &join(path, leaf), e.is_dir(), &local.join(leaf), depth + 1)?;
     }
     Ok(())
 }
@@ -319,6 +347,15 @@ mod tests {
         assert!(is_ftp(Path::new("FTP://h/x")));
         assert!(!is_ftp(Path::new(r"C:\Öğrenci")));
         assert!(!is_ftp(Path::new(r"C:\aaç")));
+    }
+
+    #[test]
+    fn safe_leaf_name_rejects_traversal_and_reserved_names() {
+        assert_eq!(safe_leaf_name("report.pdf").unwrap(), "report.pdf");
+        assert_eq!(safe_leaf_name("my folder").unwrap(), "my folder");
+        for bad in ["", ".", "..", "a/b", r"a\b", r"..\..\evil", "C:evil", "CON", "nul.txt", "foo.", "foo ", "a\0b"] {
+            assert!(safe_leaf_name(bad).is_err(), "expected {bad:?} to be rejected");
+        }
     }
 
     /// Needs a local server: `python -m pyftpdlib -p 2121 -d <dir>` and RF_FTP_TEST=ftp://127.0.0.1:2121

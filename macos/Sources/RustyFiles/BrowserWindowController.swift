@@ -32,6 +32,8 @@ final class BrowserTab {
     var selection: [String] = []
     var scrollY: CGFloat?
     var loadID = 0
+    /// The listing on its way was asked for by the folder's watch (a change in it).
+    var fromWatch = false
     var loadingDelay: Task<Void, Never>?
 
     func cancelLoadingDelay() {
@@ -1121,6 +1123,18 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
                 guard let l = self.listFor(t) else { return }
                 if keepScroll { t.scrollY = l.scrollY }
                 self.refreshPane(t)
+                // a file still being written (copied in by Finder, downloaded) changes its size, not the
+                // folder, so the watch says nothing more: while one was written in the last seconds the
+                // folder is listed again a moment later, until it stops changing (issue 1706)
+                if t.fromWatch {
+                    t.fromWatch = false
+                    if case .success(let f) = result, Self.hasFileBeingWritten(f) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self, weak t] in
+                            guard let self, let t, t.loadID == id, t.url == url else { return }
+                            self.folderChanged(url)
+                        }
+                    }
+                }
                 // Advanced › Performance in the status bar
                 let ms = Date().timeIntervalSince(began) * 1000
                 l.status.performance = AppSettings.performanceInfo
@@ -1342,9 +1356,20 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         }
     }
 
+    /// Whether a file in `f` was changed in the last 3 seconds (being copied in, say). Looks at
+    /// the first 20,000 rows at most.
+    private static func hasFileBeingWritten(_ f: Folder) -> Bool {
+        let since = Int64(Date().timeIntervalSince1970 * 1000) - 3000
+        for row in 0..<min(f.count(), 20_000) {
+            if let i = f.item(row: row), !i.isDir, i.modifiedMs >= since { return true }
+        }
+        return false
+    }
+
     /// A watched folder changed: every pane showing it lists it again in place.
     private func folderChanged(_ u: URL) {
         for (t, l) in panes where t.url == u && !t.isPage {
+            t.fromWatch = true
             if t === tab {
                 reload()
             } else {

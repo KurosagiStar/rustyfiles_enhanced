@@ -3,10 +3,10 @@
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, ERROR_PIPE_BUSY, GENERIC_WRITE, GetLastError, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_INBOUND, ReadFile, WriteFile,
+    CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_INBOUND, ReadFile, WriteFile,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
     PIPE_WAIT, WaitNamedPipeW,
 };
 use windows::Win32::System::Threading::{CreateMutexW, INFINITE, OpenMutexW, ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject};
@@ -236,8 +236,30 @@ pub fn serve_app(app: &str, on_message: impl Fn(String) + Send + Sync + 'static)
         .name("rf-instance-pipe".into())
         .spawn(move || {
             let w = wide(&pipe_name);
-            let make = || unsafe { CreateNamedPipeW(PCWSTR(w.as_ptr()), PIPE_ACCESS_INBOUND, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, PIPE_UNLIMITED_INSTANCES, 0, 64 * 1024, 0, None) };
-            let mut listening = make();
+            let make = |first: bool| unsafe {
+                let access = if first { PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE } else { PIPE_ACCESS_INBOUND };
+                CreateNamedPipeW(
+                    PCWSTR(w.as_ptr()),
+                    access,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    PIPE_UNLIMITED_INSTANCES,
+                    0,
+                    64 * 1024,
+                    0,
+                    None,
+                )
+            };
+            let mut listening = make(true);
+            // (the first instance is refused while a pipe of this name still exists: a copy that just ended, on a restart or an
+            // update, can hold its pipe for a moment after its mutex is free. Waiting it out keeps this copy reachable; giving up
+            // at once would leave it with no pipe for the rest of its life, so every later start would open a new copy.)
+            for _ in 0..30 {
+                if !listening.is_invalid() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                listening = make(true);
+            }
             loop {
                 let pipe = listening;
                 if pipe.is_invalid() {
@@ -249,7 +271,7 @@ pub fn serve_app(app: &str, on_message: impl Fn(String) + Send + Sync + 'static)
                 }
                 // The NEXT instance is made before this client is served: while this one is read and closed there is always a pipe
                 // of this name (busy for a moment, which a sender waits out; never gone, which a sender takes for "nobody there").
-                listening = make();
+                listening = make(false);
                 // Read each client on its own thread so a stalled client can't block the next one.
                 let raw = pipe.0 as isize;
                 let cb = on_message.clone();

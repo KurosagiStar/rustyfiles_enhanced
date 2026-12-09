@@ -51,8 +51,15 @@
   <sub>Его делает один человек. Если rustyfiles станет вашим ежедневным файловым менеджером, пожалуйста, поддержите его.</sub>
 </p>
 
+> [!WARNING]
+> **Microsoft Defender и некоторые другие антивирусы могут помечать загрузку как троян (например, "Trojan:Win32/Wacatac.B!ml"). Это
+> ложное срабатывание.** Это оценка на основе машинного обучения, и относится она к небольшому загрузчику, который установщик (Velopack)
+> кладёт рядом с приложением. Мы над этим работаем: в следующей версии этот загрузчик заменён нашим собственным, собранным из этого
+> репозитория, а для подписи каждого выпуска мы ждём сертификат подписи кода от SignPath Foundation. Файлы отправлены в Microsoft.
+> Подробности и новости в [#1200](https://github.com/gelenmedya/rustyfiles/issues/1200).
+
 > [!IMPORTANT]
-> **Скачивайте rustyfiles только из [Releases](https://github.com/gelenmedya/rustyfiles/releases) этого репозитория, с [rustyfiles.com](https://rustyfiles.com) (он ведёт сюда) или из его [Scoop-корзины](https://github.com/gelenmedya/scoop-rustyfiles).**
+> **Скачивайте rustyfiles только из [Releases](https://github.com/gelenmedya/rustyfiles/releases) этого репозитория, с [rustyfiles.com](https://rustyfiles.com) (он ведёт сюда), из его [Scoop-корзины](https://github.com/gelenmedya/scoop-rustyfiles) или с [зеркала на SourceForge](https://sourceforge.net/projects/rustyfiles/).**
 > Установленные копии обновляются сами из Releases. Сайты вроде rustyfiles.org и копии этого репозитория на других аккаунтах не мои, а загрузка, которую предлагал rustyfiles.org, не была нашим файлом. Никто из rustyfiles не попросит вас вставить команду в PowerShell или в окно «Выполнить», чтобы установить или починить программу: комментарий или сообщение, которое этого требует, — вредоносное ПО. GitHub показывает SHA-256 каждого файла релиза рядом с ним, а заметки каждого релиза заканчиваются отчётами VirusTotal.
 
 <p align="center">
@@ -365,7 +372,7 @@ rustyfiles ведёт индекс имён локальных дисков и �
 
 ## Установка
 
-> **Скачивайте rustyfiles только из Releases этого репозитория, с [rustyfiles.com](https://rustyfiles.com), через winget или Scoop.** rustyfiles.org и другие похожие сайты не наши: rustyfiles.org раздаёт копию со скрытым криптомайнером ([#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)).
+> **Скачивайте rustyfiles только из Releases этого репозитория, с [rustyfiles.com](https://rustyfiles.com), через winget, Scoop или с [SourceForge](https://sourceforge.net/projects/rustyfiles/).** rustyfiles.org и другие похожие сайты не наши: rustyfiles.org раздаёт копию со скрытым криптомайнером ([#1204](https://github.com/gelenmedya/rustyfiles/issues/1204)).
 
 **Windows.** [Скачайте rustyfiles-win-Setup.exe](https://github.com/gelenmedya/rustyfiles/releases/latest/download/rustyfiles-win-Setup.exe)
 (около 50 МБ) и откройте его. Если Windows пишет «Windows защитила ваш ПК», нажмите **Подробнее**, затем

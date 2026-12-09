@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "ลากส่วนต่างๆ เพื่อจัดลำดับแถบด้านข้างใหม่ หรือเลือกส่วนแล้วใช้ ย้ายขึ้น หรือ ย้ายลง",
+"Move Up": "ย้ายขึ้น",
+"Move Down": "ย้ายลง",
 "Mouse Button %@": "ปุ่มเมาส์ %@",
 "Press a keyboard shortcut or click a mouse side button.": "กดปุ่มลัดบนแป้นพิมพ์ หรือคลิกปุ่มด้านข้างของเมาส์",
 "At the top of a drive too": "ที่ระดับบนสุดของไดรฟ์ด้วย",

@@ -1497,6 +1497,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "Windows paths and APIs; a Unix test comes when the Mac port uses this")]
     fn folders_to_be_deleted_have_their_open_branches_closed_and_no_watch_left() {
         let mut t = tree();
         let c = id_of(&t, r"C:\");

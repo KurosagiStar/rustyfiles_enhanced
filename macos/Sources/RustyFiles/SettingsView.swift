@@ -50,6 +50,7 @@ enum SettingsPage: CaseIterable {
 @MainActor
 enum SettingsRow {
     case section(String)
+    case sidebarSectionOrder
     case card(title: String, detail: String?, icon: String?, control: SettingsControl)
     /// A card with a list under it (startup pages, folder aliases, rules…): each entry with a
     /// Remove button, the card's own buttons at its right.
@@ -60,6 +61,7 @@ enum SettingsRow {
     var searchText: String {
         switch self {
         case .section: ""
+        case .sidebarSectionOrder: String(localized: "Sidebar sections").lowercased()
         case .card(let title, let detail, _, _): (title + " " + (detail ?? "")).lowercased()
         case .list(let title, let detail, _, _, _, _, _): (title + " " + (detail ?? "")).lowercased()
         case .table(let title, let detail, _, _, _, _, _): (title + " " + (detail ?? "")).lowercased()
@@ -1007,7 +1009,12 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
     @objc private func settingsChanged(_ note: Notification) {
         // a setting can decide which rows a page has: rebuilt, unless a slider or the colour
         // panel is being dragged
-        if !["surfaceWash", "accent", "listBackground", "listImageVisibility"].contains(AppSettings.changedKey(note)) {
+        let key = AppSettings.changedKey(note)
+        if key == "sidebarSectionOrder" {
+            for (_, view) in rows { (view as? SidebarSectionOrderView)?.reloadOrder() }
+            return
+        }
+        if !["surfaceWash", "accent", "listBackground", "listImageVisibility"].contains(key) {
             let y = scroll.contentView.bounds.origin.y
             rebuild()
             layoutSubtreeIfNeeded()
@@ -1112,6 +1119,7 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
             let v: NSView
             switch row {
             case .section(let title): v = SectionHeader(title)
+            case .sidebarSectionOrder: v = SidebarSectionOrderView()
             case .card(let title, let detail, let icon, let control):
                 let card = SettingsCardView(title: title, detail: detail, icon: icon, control: make(control))
                 // a choice with examples says in its card what the chosen one looks like
@@ -1193,6 +1201,7 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
         let minWidth = rows.reduce(CGFloat(0)) { acc, item in
             if let card = item.1 as? SettingsCardView { return max(acc, card.minWidth) }
             if let list = item.1 as? SettingsListCard { return max(acc, list.minWidth) }
+            if let order = item.1 as? SidebarSectionOrderView { return max(acc, order.minWidth) }
             return acc
         }
         let width = max(min(avail - 48, 980), minWidth)
@@ -1203,6 +1212,8 @@ final class SettingsView: FlippedView, NSTextFieldDelegate {
                 h = card.height(for: width)
             } else if let list = v as? SettingsListCard {
                 h = list.height(for: width)
+            } else if let order = v as? SidebarSectionOrderView {
+                h = order.height(for: width)
             } else {
                 h = 20 + 20 + 4
             }

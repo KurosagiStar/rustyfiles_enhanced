@@ -24,6 +24,50 @@ fn read(path: &std::path::Path) -> std::io::Result<String> {
     Ok(s.trim_start_matches('\u{feff}').to_string())
 }
 
+/// GitHub's alerts (`> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]` on a quote's first line) as a quote under its
+/// title in bold, the way GitHub shows them; the Markdown parser knows nothing of the marker and showed it as text in a plain quote
+/// (Discord, 2026-12-09). The titles stay in English, as on GitHub. Fenced code blocks are left alone.
+pub(crate) fn github_alerts(md: &str) -> String {
+    const KINDS: [(&str, &str); 5] = [("NOTE", "Note"), ("TIP", "Tip"), ("IMPORTANT", "Important"), ("WARNING", "Warning"), ("CAUTION", "Caution")];
+    let mut out = String::with_capacity(md.len() + 64);
+    let mut fence: Option<&str> = None;
+    for line in md.lines() {
+        let t = line.trim_start();
+        if let Some(f) = fence {
+            if t.starts_with(f) {
+                fence = None;
+            }
+        } else if t.starts_with("```") || t.starts_with("~~~") {
+            fence = Some(&t[..3]);
+        } else if let Some(rest) = t.strip_prefix('>')
+            && let Some(inner) = rest.trim_start().strip_prefix("[!")
+            && let Some((kind, after)) = inner.split_once(']')
+            && let Some((_, title)) = KINDS.iter().find(|(k, _)| k.eq_ignore_ascii_case(kind))
+        {
+            let indent = &line[..line.len() - t.len()];
+            let after = after.trim();
+            out.push_str(indent);
+            out.push_str("> **");
+            out.push_str(title);
+            out.push_str("**");
+            if !after.is_empty() {
+                out.push(' ');
+                out.push_str(after);
+            }
+            // (a line of its own, so the text under the title starts a new line in the quote)
+            out.push_str("
+");
+            out.push_str(indent);
+            out.push_str(">
+");
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 /// The HTML blocks of a Markdown text (a README's `<p align="center">` with its links and badges) as plain Markdown (issue 955).
 ///
 /// gpui-base 0.9.0 draws an HTML block through its own HTML parser, and every paragraph that parser makes gets the same element id
@@ -280,7 +324,7 @@ impl Viewer for MarkdownViewer {
     fn prepare(&mut self, f: &Probe, _cx: &mut App) -> Prepared {
         let text = if f.ext == "ipynb" { std::fs::read(&f.path).map_err(|e| e.to_string()).and_then(|b| notebook(&b)) } else { read(&f.path).map_err(|e| e.to_string()) };
         match text {
-            Ok(t) => self.text = Some(html_blocks_as_text(&t).into()),
+            Ok(t) => self.text = Some(html_blocks_as_text(&github_alerts(&t)).into()),
             Err(e) => self.error = Some(e),
         }
         Prepared::new((900.0, 760.0), super::file_name(&f.path))
@@ -310,6 +354,40 @@ impl Viewer for MarkdownViewer {
 #[cfg(test)]
 mod tests {
     use super::html_blocks_as_text as tame;
+
+    #[test]
+    fn github_alerts_become_a_titled_quote() {
+        let md = "> [!NOTE]
+> Useful.
+
+> [!warning] Mind this
+> More.
+
+```
+> [!TIP]
+```
+> plain quote
+";
+        assert_eq!(
+            super::github_alerts(md),
+            "> **Note**
+>
+> Useful.
+
+> **Warning** Mind this
+>
+> More.
+
+```
+> [!TIP]
+```
+> plain quote
+"
+        );
+        assert_eq!(super::github_alerts("> [!UNKNOWN]
+"), "> [!UNKNOWN]
+", "only GitHub's five kinds");
+    }
 
     #[test]
     fn a_notebook_becomes_markdown() {

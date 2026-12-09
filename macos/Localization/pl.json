@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "Przeciągaj sekcje, aby zmienić kolejność paska bocznego, albo zaznacz sekcję i użyj Przesuń w górę lub Przesuń w dół.",
+"Move Up": "Przesuń w górę",
+"Move Down": "Przesuń w dół",
 "Mouse Button %@": "Przycisk myszy %@",
 "Press a keyboard shortcut or click a mouse side button.": "Naciśnij skrót klawiszowy lub kliknij boczny przycisk myszy.",
 "At the top of a drive too": "Także w katalogu głównym dysku",

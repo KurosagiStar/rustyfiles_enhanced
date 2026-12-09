@@ -5,7 +5,6 @@
 //! through the items that start with it. The items are taken in column-major order (down the first column, then the next), the order
 //! the desktop reads in. Names are folded with `rf_core::entry::fold_case` so that `I`, `i`, `İ` and `ı` meet.
 
-use rf_core::desktop::items::ItemId;
 use rf_core::entry::fold_case;
 
 pub const WINDOW_MS: u64 = 900;
@@ -19,7 +18,8 @@ pub struct TypeSelect {
 impl TypeSelect {
     /// A typed character (`ch` is the key's text). `items`: id and shown name in reading order; `cursor`: the item the keyboard is on.
     /// Returns the item to select, or `None` when nothing matches (the typed text is still kept, as it is in the file list).
-    pub fn key(&mut self, ch: &str, now_ms: u64, items: &[(ItemId, String)], cursor: Option<&ItemId>) -> Option<ItemId> {
+    /// (Generic over the id: the sidebar's folder tree uses the same rules with its node ids, Discord 2026-12-09.)
+    pub fn key<T: PartialEq + Clone>(&mut self, ch: &str, now_ms: u64, items: &[(T, String)], cursor: Option<&T>) -> Option<T> {
         if ch.is_empty() || ch.chars().any(char::is_control) || items.is_empty() {
             return None;
         }
@@ -57,6 +57,7 @@ impl TypeSelect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rf_core::desktop::items::ItemId;
 
     fn items(names: &[&str]) -> Vec<(ItemId, String)> {
         names.iter().map(|n| (ItemId::user(n), n.to_string())).collect()
@@ -108,7 +109,7 @@ mod tests {
         t.reset();
         assert_eq!(t.key("\u{8}", 10, &it, None), None);
         assert_eq!(t.key("", 20, &it, None), None);
-        assert_eq!(t.key("x", 30, &[], None), None);
+        assert_eq!(t.key::<ItemId>("x", 30, &[], None), None);
         assert!(!t.typing(31), "nothing was typed");
     }
 }

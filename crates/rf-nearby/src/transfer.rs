@@ -372,11 +372,11 @@ async fn receive(
     let ticker = progress_ticker(inner.clone(), tid, done.clone(), total);
     let files = items.iter().filter(|i| i.is_file()).count();
     let stages = Arc::new(stages);
+    let sizes: Arc<Vec<u64>> = Arc::new(items.iter().map(|i| i.size).collect());
     let mut tasks = Vec::new();
     for _ in 0..files {
         let mut stream = conn.accept_uni().await?;
-        let (stages, done) = (stages.clone(), done.clone());
-        let sizes: Vec<u64> = items.iter().map(|i| i.size).collect();
+        let (stages, sizes, done) = (stages.clone(), sizes.clone(), done.clone());
         tasks.push(tokio::spawn(async move {
             let header: FileHeader = proto::read_frame(&mut stream).await?;
             let index = header.index as usize;
@@ -435,10 +435,11 @@ async fn receive(
     let mut got_hashes = std::collections::HashMap::new();
     for t in tasks {
         let (index, hash) = t.await??;
-        got_hashes.insert(index, hash);
+        anyhow::ensure!(got_hashes.insert(index, hash).is_none(), "duplicate file index {index}");
     }
     ticker.store(true, Ordering::Relaxed);
     let Done { hashes } = proto::read_frame(ctl_recv).await?;
+    anyhow::ensure!(hashes.len() == items.len(), "hash count mismatch");
     // every file is checked; a damaged one is thrown away, so the next attempt sends it again instead of going on from its end
     let mut failure = None;
     for (index, item) in items.iter().enumerate() {
@@ -450,8 +451,11 @@ async fn receive(
         if !item.is_file() {
             continue;
         }
-        let want = hashes.get(index).cloned().unwrap_or_default();
-        let got = got_hashes.get(&index).cloned().unwrap_or_default();
+        let want = &hashes[index];
+        let Some(got) = got_hashes.get(&index) else {
+            failure = Some(format!("{} missing", item.path));
+            continue;
+        };
         if got != want {
             let _ = tokio::fs::remove_file(stage).await;
             failure = Some(format!("{} arrived damaged", item.path));
@@ -618,9 +622,13 @@ pub fn link_stays_inside_of(rel: &str, to: &str, links: &std::collections::HashS
             }
             p => {
                 at.push(p);
-                // (a link on the way, not the last part: what lies after it is not where the text says)
-                if i + 1 < parts.len() && links.contains(at.join("/").as_str()) {
-                    return false;
+                // (a link on the way, not the last part: what lies after it is not where the text says;
+                // case-insensitive match for APFS/HFS+ on macOS)
+                if i + 1 < parts.len() {
+                    let joined = at.join("/").to_lowercase();
+                    if links.iter().any(|l| l.to_lowercase() == joined) {
+                        return false;
+                    }
                 }
             }
         }
@@ -950,6 +958,7 @@ mod tests {
         // a private security report: through another link of the same transfer, then up
         let links: std::collections::HashSet<&str> = ["App.app/a/l"].into_iter().collect();
         assert!(!link_stays_inside_of("App.app/x", "a/l/../../y", &links), "through the link a/l");
+        assert!(!link_stays_inside_of("App.app/x", "a/L/../../y", &links), "case-variant through the link a/l");
         assert!(link_stays_inside_of("App.app/x", "a/l", &links), "a link to the link itself is fine");
         assert!(link_stays_inside_of("App.app/x", "a/m/../y", &links), "another folder on the way is fine");
     }

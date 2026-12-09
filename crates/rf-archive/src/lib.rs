@@ -1174,6 +1174,8 @@ fn extract_tar(
     let mut ar = tar::Archive::new(open_stream(kind, archive, counter)?);
     // small files are written by a pool while the stream keeps decoding (see parwrite)
     let pw = parwrite::ParWriter::new(parwrite::threads());
+    // bytes of the small members already handed to the pool (those writers never see `Options`)
+    let mut pooled = 0u64;
     let res = (|| -> Result<()> {
         for e in ar.entries().context(crate::tr::tr("Tar okunamadı"))? {
             let mut e = e.context(crate::tr::tr("Tar girdisi okunamadı"))?;
@@ -1199,6 +1201,12 @@ fn extract_tar(
                         ex.read_failed = true;
                         return Err(anyhow::Error::new(err).context(crate::tr::tr("Arşiv girdisi okunamadı: {name}").replace("{name}", &name.to_string())));
                     }
+                    // the pool writes on other threads, so `max_bytes` (what keeps a crafted archive from filling TEMP for
+                    // the preview) has to count these bytes here, together with the big members `Extractor` wrote itself
+                    if ex.max != u64::MAX && ex.written_all.saturating_add(pooled).saturating_add(data.len() as u64) > ex.max {
+                        return Err(too_big());
+                    }
+                    pooled += data.len() as u64;
                     ex.emit(&name, false);
                     pw.submit(dest.join(&rel), data, mt)?;
                 } else {
@@ -2101,6 +2109,32 @@ mod tests {
             let _ = fs::remove_dir_all(&out);
             let _ = fs::remove_dir_all(&root);
         }
+    }
+
+    /// A tar's small files go through the writer pool; `Options::max_bytes` must count those too, or a crafted `.tar.gz`
+    /// of many small files fills TEMP for the preview (the pool once wrote them without looking at the limit).
+    #[test]
+    fn a_limit_stops_small_tar_members_written_by_the_pool() {
+        let out = tmp("tar-bomb");
+        let arch = out.join("bomb.tar");
+        {
+            let mut tb = tar::Builder::new(File::create(&arch).unwrap());
+            for name in ["one.bin", "two.bin"] {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(3 << 20);
+                h.set_mode(0o644);
+                tb.append_data(&mut h, name, vec![0u8; (3 << 20) as usize].as_slice()).unwrap();
+            }
+            tb.finish().unwrap();
+        }
+        let dest = out.join("capped");
+        let opts = Options { max_bytes: Some(4 << 20), ..Default::default() };
+        let err = extract_with(&arch, &dest, &opts, &mut |_| {}, &|| false).unwrap_err();
+        assert!(format!("{err:#}").contains("büyük"), "{err:#}");
+        let free = out.join("free");
+        let st = extract_with(&arch, &free, &Options::default(), &mut |_| {}, &|| false).unwrap();
+        assert_eq!((st.files, st.bytes), (2, 6 << 20));
+        let _ = fs::remove_dir_all(&out);
     }
 
     /// A member that writes more than the extraction may (a private security report: a small archive decoding to gigabytes for the

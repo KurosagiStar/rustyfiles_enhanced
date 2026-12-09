@@ -1024,6 +1024,9 @@ pub struct FolderView {
     /// Show the item menu on `reselect` once it is selected, in this window (a right-click in another column of the columns
     /// layout, issue 183).
     menu_after_load: Option<AnyWindowHandle>,
+    /// Show the folder's own menu (nothing selected) once this folder is listed, in this window: a right-click on the empty space
+    /// of another column of the columns layout (issue 1306).
+    bg_menu_after_load: Option<(PathBuf, AnyWindowHandle)>,
     /// Items that just arrived (a paste): selected as they show up in the list, until all are
     /// there or the deadline passes (the watcher can lag behind the copy).
     reselect_many: Option<(Vec<String>, Instant)>,
@@ -1345,6 +1348,7 @@ impl FolderView {
             reselect: None,
             list_reveal: None,
             menu_after_load: None,
+            bg_menu_after_load: None,
             renamed: None,
             rename_after_load: false,
             reselect_many: None,
@@ -2928,6 +2932,15 @@ impl FolderView {
     }
 
     fn apply_reselect(&mut self, cx: &mut Context<Self>) {
+        if self.bg_menu_after_load.as_ref().is_some_and(|(d, _)| *self.location() == Location::Path(d.clone()))
+            && let Some((_, h)) = self.bg_menu_after_load.take()
+        {
+            self.selected.clear();
+            let me = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = h.update(cx, |_, window, cx| me.update(cx, |v, cx| v.show_context_menu(true, window, cx)));
+            });
+        }
         if let Some((names, until)) = self.reselect_many.take() {
             let want: HashSet<&str> = names.iter().map(String::as_str).collect();
             let found: Vec<usize> = self.visible.iter().enumerate().filter(|&(_, &i)| want.contains(&*self.entries[i as usize].name)).map(|(vi, _)| vi).collect();
@@ -4154,7 +4167,8 @@ impl FolderView {
         }
     }
 
-    /// The layouts Ctrl+wheel steps through with Settings › "Ctrl+wheel changes the layout" (issue 333, #1710), in this order.
+    /// The layouts Ctrl+wheel steps through with Settings › "Ctrl+wheel changes the layout" (issue 333), in this order.
+    /// (Photos sits after the grid's tiles: it was missing, so Ctrl+wheel never reached it, issue 1710.)
     const WHEEL_LAYOUTS: [(ViewMode, GridStyle); 6] = [
         (ViewMode::Details, GridStyle::Tiles),
         (ViewMode::Grid, GridStyle::List),
@@ -4168,7 +4182,7 @@ impl FolderView {
     fn step_layout(&mut self, delta: i32, cx: &mut Context<Self>) {
         let now = match self.view_mode {
             ViewMode::Details => 0,
-            ViewMode::Columns => 5,
+            ViewMode::Columns => Self::WHEEL_LAYOUTS.len() - 1,
             ViewMode::Grid => Self::WHEEL_LAYOUTS.iter().position(|(m, s)| *m == ViewMode::Grid && *s == self.grid_style).unwrap_or(3),
         };
         let next = (now as i32 + delta).clamp(0, Self::WHEEL_LAYOUTS.len() as i32 - 1) as usize;
@@ -6448,6 +6462,18 @@ impl FolderView {
         self.col_carry = self.col_scrolls.get(&dir).map(|h| h.0.borrow().base_handle.offset().y);
         self.menu_after_load = Some(window.window_handle());
         self.set_reselect(name);
+        self.navigate(Location::Path(dir), cx);
+    }
+
+    /// A right-click on the empty space of another column of the columns layout: that column becomes the list's, nothing is
+    /// selected, and the folder's own menu shows once it is listed (issue 1306).
+    fn background_menu_in_column(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.col_pick = None;
+        self.clear_reselect();
+        self.place_back = self.col_scrolls.get(&dir).map(|h| (dir.clone(), h.0.borrow().base_handle.offset().y));
+        self.col_no_autoselect = Some(dir.clone());
+        self.bg_menu_after_load = Some((dir.clone(), window.window_handle()));
         self.navigate(Location::Path(dir), cx);
     }
 
@@ -9093,6 +9119,7 @@ fn static_column(
 ) -> impl IntoElement {
     let empty_view = view.clone();
     let empty_dir = dir.clone();
+    let (menu_view, menu_dir) = (view.clone(), dir.clone());
     let has_rows = list.as_ref().is_some_and(|l| !l.is_empty());
     // (a scrollbar's own id per column: the column's id carries a number or a name)
     let bar_key = {
@@ -9197,7 +9224,12 @@ fn static_column(
             cx.stop_propagation();
             empty_view.update(cx, |v, cx| v.column_empty_press(empty_dir.clone(), ev, window, cx));
         })
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        // a right click there shows that folder's own menu (New, Paste, View...), as in the list's own column (issue 1306: it was
+        // swallowed and nothing opened until a left click had made the column current)
+        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            cx.stop_propagation();
+            menu_view.update(cx, |v, cx| v.background_menu_in_column(menu_dir.clone(), window, cx));
+        })
         // the same thin scrollbar as the other layouts (issue 560: "add scroll bar on the column view list")
         .relative()
         .child(body)

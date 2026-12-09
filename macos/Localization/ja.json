@@ -1,4 +1,7 @@
 {
+"Drag sections to reorder the sidebar, or select a section and use Move Up or Move Down.": "セクションをドラッグしてサイドバーの順序を変えるか、セクションを選択して「上へ移動」「下へ移動」を使います。",
+"Move Up": "上へ移動",
+"Move Down": "下へ移動",
 "Mouse Button %@": "マウスボタン %@",
 "Press a keyboard shortcut or click a mouse side button.": "キーボードショートカットを押すか、マウスのサイドボタンをクリックしてください。",
 "At the top of a drive too": "ドライブの最上位でも",

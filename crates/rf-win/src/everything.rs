@@ -98,12 +98,21 @@ static QUERY: Mutex<u32> = Mutex::new(0);
 
 extern "system" fn receiver_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_COPYDATA {
+        if lparam.0 == 0 {
+            return LRESULT(0);
+        }
         let cds = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
         let mut awaited = AWAITED.lock();
         if let Some((id, tx)) = awaited.as_ref()
             && *id == cds.dwData
         {
-            let bytes = unsafe { std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize) }.to_vec();
+            const MAX_COPYDATA: usize = 64 * 1024 * 1024;
+            let len = cds.cbData as usize;
+            let bytes = if cds.lpData.is_null() || len == 0 || len > MAX_COPYDATA {
+                Vec::new()
+            } else {
+                unsafe { std::slice::from_raw_parts(cds.lpData as *const u8, len) }.to_vec()
+            };
             let _ = tx.send(bytes);
             *awaited = None;
         }
@@ -205,10 +214,18 @@ fn query(search: &str, request: u32, match_case: bool) -> anyhow::Result<Vec<Fou
 /// Reads an `EVERYTHING_IPC_LIST2` reply: the header (5 DWORDs), the items (flags, offset of their data), and for each item its
 /// data in the order of the request's flags (texts: a DWORD length, then that many UTF-16 units and a terminating 0).
 fn parse(b: &[u8]) -> anyhow::Result<Vec<Found>> {
+    if b.len() < 20 {
+        anyhow::bail!("short reply");
+    }
     let u32_at = |o: usize| -> anyhow::Result<u32> {
-        b.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap())).ok_or_else(|| anyhow::anyhow!("short reply"))
+        let end = o.checked_add(4).ok_or_else(|| anyhow::anyhow!("short reply"))?;
+        b.get(o..end).map(|s| u32::from_le_bytes(s.try_into().unwrap())).ok_or_else(|| anyhow::anyhow!("short reply"))
     };
     let numitems = u32_at(4)? as usize;
+    let max_items = (b.len() - 20) / 8;
+    if numitems > max_items {
+        anyhow::bail!("short reply");
+    }
     let request = u32_at(12)?;
     let mut out = Vec::with_capacity(numitems);
     for i in 0..numitems {
@@ -216,9 +233,13 @@ fn parse(b: &[u8]) -> anyhow::Result<Vec<Found>> {
         let mut name = String::new();
         let text = |p: &mut usize| -> anyhow::Result<String> {
             let len = u32_at(*p)? as usize;
-            let s = b.get(*p + 4..*p + 4 + len * 2).ok_or_else(|| anyhow::anyhow!("short reply"))?;
+            let start = p.checked_add(4).ok_or_else(|| anyhow::anyhow!("short reply"))?;
+            let byte_len = len.checked_mul(2).ok_or_else(|| anyhow::anyhow!("short reply"))?;
+            let end = start.checked_add(byte_len).ok_or_else(|| anyhow::anyhow!("short reply"))?;
+            let next = end.checked_add(2).ok_or_else(|| anyhow::anyhow!("short reply"))?;
+            let s = b.get(start..end).ok_or_else(|| anyhow::anyhow!("short reply"))?;
             let units: Vec<u16> = s.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-            *p += 4 + (len + 1) * 2;
+            *p = next;
             Ok(String::from_utf16_lossy(&units))
         };
         if request & REQUEST_NAME != 0 {
@@ -299,4 +320,47 @@ pub fn folder_sizes(dirs: &[PathBuf]) -> HashMap<PathBuf, u64> {
         t0.elapsed().as_millis()
     );
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_rejects_oversized_numitems_without_oom() {
+        let mut buf = vec![0u8; 20];
+        buf[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse(&buf).is_err());
+    }
+
+    #[test]
+    fn parse_rejects_overflowing_text_len() {
+        let mut buf = vec![0u8; 32];
+        buf[4..8].copy_from_slice(&1u32.to_le_bytes());
+        buf[12..16].copy_from_slice(&REQUEST_NAME.to_le_bytes());
+        buf[24..28].copy_from_slice(&28u32.to_le_bytes());
+        buf[28..32].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse(&buf).is_err());
+    }
+
+    #[test]
+    fn parse_valid_reply() {
+        let mut buf = vec![0u8; 28];
+        buf[4..8].copy_from_slice(&1u32.to_le_bytes());
+        buf[12..16].copy_from_slice(&(REQUEST_NAME | REQUEST_SIZE).to_le_bytes());
+        let data_off = buf.len() as u32;
+        buf[24..28].copy_from_slice(&data_off.to_le_bytes());
+        // text: len=2 ("hi"), UTF-16LE + NUL
+        buf.extend_from_slice(&2u32.to_le_bytes());
+        buf.extend_from_slice(&(b'h' as u16).to_le_bytes());
+        buf.extend_from_slice(&(b'i' as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        // size: 42
+        buf.extend_from_slice(&42i64.to_le_bytes());
+
+        let found = parse(&buf).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "hi");
+        assert_eq!(found[0].size, Some(42));
+    }
 }

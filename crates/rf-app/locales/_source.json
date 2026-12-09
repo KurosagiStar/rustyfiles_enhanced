@@ -4382,12 +4382,6 @@
   "en": "Set as default file manager"
  },
  {
-  "id": "b069751d",
-  "key": "Klasörler ve Win+E rustyfiles ile açılır. Yalnızca bu kullanıcı için; istediğiniz an geri alınır.",
-  "tr": "Klasörler ve Win+E rustyfiles ile açılır. Yalnızca bu kullanıcı için; istediğiniz an geri alınır.",
-  "en": "Folders and Win+E open with rustyfiles. Applies to this user only and can be reverted at any time."
- },
- {
   "id": "c8f73ffb",
   "key": "Düzleştirme seçeneğini göster",
   "tr": "Düzleştirme seçeneğini göster",
@@ -12739,7 +12733,7 @@
   "id": "43ac0b05",
   "key": "Yapıştırılan resim",
   "tr": "Yapıştırılan resim",
-  "en": "Pasted picture"
+  "en": "Pasted image"
  },
  {
   "id": "5b6b8e5c",
@@ -12932,18 +12926,6 @@
   "key": "Tüm grupları daralt / genişlet",
   "tr": "Tüm grupları daralt / genişlet",
   "en": "Collapse / expand all groups"
- },
- {
-  "id": "438fff43",
-  "key": "Başka programların açtığı Explorer pencereleri",
-  "tr": "Başka programların açtığı Explorer pencereleri",
-  "en": "Explorer windows other programs open"
- },
- {
-  "id": "109ffa73",
-  "key": "Bir program (örneğin bir indirme yöneticisi) Explorer'ı kendisi açarsa pencere kapanır ve aynı yer rustyfiles'ta açılır. rustyfiles çalışırken geçerlidir.",
-  "tr": "Bir program (örneğin bir indirme yöneticisi) Explorer'ı kendisi açarsa pencere kapanır ve aynı yer rustyfiles'ta açılır. rustyfiles çalışırken geçerlidir.",
-  "en": "When a program (a download manager, for example) starts File Explorer itself, its window is closed and the same place opens in rustyfiles. Works while rustyfiles is running."
  },
  {
   "id": "6fee9305",
@@ -16567,12 +16549,6 @@
   "en": "Empty the Recycle Bin"
  },
  {
-  "id": "fb33cf15",
-  "key": "Shift basılıyken sağ tıklayınca gelir, ya da \"Sağ tık menüsünde her zaman tüm komutlar\" açıkken",
-  "tr": "Shift basılıyken sağ tıklayınca gelir, ya da \"Sağ tık menüsünde her zaman tüm komutlar\" açıkken",
-  "en": "Comes with Shift held while right-clicking, or with \"Always show every command in the right-click menu\" on"
- },
- {
   "id": "b27d25ae",
   "key": "Dosyalar",
   "tr": "Dosyalar",
@@ -17027,12 +17003,6 @@
   "key": "Explorer pencerelerini yakala",
   "tr": "Explorer pencerelerini yakala",
   "en": "Catch Explorer windows"
- },
- {
-  "id": "806105ee",
-  "key": "Bir program Explorer'ı kendisi açarsa aynı yer rustyfiles'ta açılır",
-  "tr": "Bir program Explorer'ı kendisi açarsa aynı yer rustyfiles'ta açılır",
-  "en": "When a program opens Explorer itself, the same place opens in rustyfiles"
  },
  {
   "id": "fed2f362",
@@ -17613,5 +17583,109 @@
   "key": "En altta, Ayarlar'ın üstünde durmak yerine Etiketler'in altında, listeyle birlikte kayar",
   "tr": "En altta, Ayarlar'ın üstünde durmak yerine Etiketler'in altında, listeyle birlikte kayar",
   "en": "Under the tags, scrolling with the list, instead of at the bottom above Settings"
+ },
+ {
+  "id": "13857536",
+  "key": "Adres",
+  "tr": "Adres",
+  "en": "Address",
+  "note": "screen reader name of the address bar (the box with the folder path); not a postal or web address"
+ },
+ {
+  "id": "ff92b639",
+  "key": "Güncellemeleri Microsoft Store getirir.",
+  "tr": "Güncellemeleri Microsoft Store getirir.",
+  "en": "Microsoft Store updates this copy."
+ },
+ {
+  "id": "353ce3b1",
+  "key": "Microsoft Store'da aç",
+  "tr": "Microsoft Store'da aç",
+  "en": "Open in Microsoft Store"
+ },
+ {
+  "id": "b211004a",
+  "key": "Microsoft Store'da yeni sürüm var.",
+  "tr": "Microsoft Store'da yeni sürüm var.",
+  "en": "A new version is waiting in Microsoft Store."
+ },
+ {
+  "id": "e887b6ad",
+  "key": "Klasörler, Win+E ve Dosya Gezgini'nin kendisi (aramadan ya da kısayolundan açılsa da) rustyfiles ile açılır. Yalnızca bu kullanıcı için; istediğiniz an geri alınır.",
+  "tr": "Klasörler, Win+E ve Dosya Gezgini'nin kendisi (aramadan ya da kısayolundan açılsa da) rustyfiles ile açılır. Yalnızca bu kullanıcı için; istediğiniz an geri alınır.",
+  "en": "Folders, Win+E and File Explorer itself (also when started from search or its shortcut) open in rustyfiles. Applies to this user only and can be reverted at any time."
+ },
+ {
+  "id": "c200ad4b",
+  "key": "Fotoğraf görünümü",
+  "tr": "Fotoğraf görünümü",
+  "en": "Photos view"
+ },
+ {
+  "id": "dea7b59e",
+  "key": "Fotoğraflar",
+  "tr": "Fotoğraflar",
+  "en": "Photos",
+  "note": "a view layout of the file list (like Details, List, Grid) that lays pictures out at their own shapes; not the Windows Photos app"
+ },
+ {
+  "id": "16955c05",
+  "key": "Explorer'da açılan klasör pencereleri",
+  "tr": "Explorer'da açılan klasör pencereleri",
+  "en": "Folder windows opened in File Explorer"
+ },
+ {
+  "id": "59b16572",
+  "key": "Diskteki bir klasörü gösteren yeni bir Explorer penceresi, onu kim açmış olursa olsun (bir program ya da siz) kapanır ve aynı yer rustyfiles'ta açılır. Bu Bilgisayar ve Denetim Masası gibi disk dışı yerler Explorer'da kalır. rustyfiles çalışırken geçerlidir.",
+  "tr": "Diskteki bir klasörü gösteren yeni bir Explorer penceresi, onu kim açmış olursa olsun (bir program ya da siz) kapanır ve aynı yer rustyfiles'ta açılır. Bu Bilgisayar ve Denetim Masası gibi disk dışı yerler Explorer'da kalır. rustyfiles çalışırken geçerlidir.",
+  "en": "A new File Explorer window that shows a folder on disk is closed and the same place opens in rustyfiles, whoever opened it (a program or you). Places that are not on disk, such as This PC and Control Panel, stay in File Explorer. Works while rustyfiles is running."
+ },
+ {
+  "id": "89360cf5",
+  "key": "{name} başka bir programda açık olduğu için atlandı; geri kalanı silindi.",
+  "tr": "{name} başka bir programda açık olduğu için atlandı; geri kalanı silindi.",
+  "en": "{name} was skipped because another program has it open; the rest was deleted."
+ },
+ {
+  "id": "08cb3bd8",
+  "key": "{name} başka bir programda açık olduğu için atlandı; geri kalanı taşındı.",
+  "tr": "{name} başka bir programda açık olduğu için atlandı; geri kalanı taşındı.",
+  "en": "{name} was skipped because another program has it open; the rest was moved."
+ },
+ {
+  "id": "7fa2540d",
+  "key": "{n} öğe başka bir programda açık olduğu için atlandı; geri kalanı silindi.",
+  "tr": "{n} öğe başka bir programda açık olduğu için atlandı; geri kalanı silindi.",
+  "en": "{n} items were skipped because another program has them open; the rest was deleted."
+ },
+ {
+  "id": "2f153090",
+  "key": "{n} öğe başka bir programda açık olduğu için atlandı; geri kalanı taşındı.",
+  "tr": "{n} öğe başka bir programda açık olduğu için atlandı; geri kalanı taşındı.",
+  "en": "{n} items were skipped because another program has them open; the rest was moved."
+ },
+ {
+  "id": "208ad619",
+  "key": "Sürüklerken üzerinde bekletilen klasör açılsın",
+  "tr": "Sürüklerken üzerinde bekletilen klasör açılsın",
+  "en": "Open a folder when a drag rests on it"
+ },
+ {
+  "id": "419b8a34",
+  "key": "Dosyaları bir klasörün (listede, kenar çubuğunda ya da ağaçta) üzerinde bir an tutunca o klasör açılır; bırakma daha derine yapılabilir",
+  "tr": "Dosyaları bir klasörün (listede, kenar çubuğunda ya da ağaçta) üzerinde bir an tutunca o klasör açılır; bırakma daha derine yapılabilir",
+  "en": "Holding files over a folder (in the list, the sidebar or the tree) for a moment opens it, so the drop can go deeper"
+ },
+ {
+  "id": "61a57be9",
+  "key": "Shift+F10 ile gelir, ya da \"Sağ tık menüsünde her zaman tüm komutlar\" açıkken (Shift+sağ tık Windows'un klasik menüsünü açar)",
+  "tr": "Shift+F10 ile gelir, ya da \"Sağ tık menüsünde her zaman tüm komutlar\" açıkken (Shift+sağ tık Windows'un klasik menüsünü açar)",
+  "en": "Comes with Shift+F10, or with \"Always show every command in the right-click menu\" on (Shift+right-click opens Windows' classic menu)"
+ },
+ {
+  "id": "a9f9aa0e",
+  "key": "Explorer'da açılan bir klasör, onu kim açmış olursa olsun rustyfiles'ta açılır",
+  "tr": "Explorer'da açılan bir klasör, onu kim açmış olursa olsun rustyfiles'ta açılır",
+  "en": "A folder opened in File Explorer opens in rustyfiles, whoever opened it"
  }
 ]

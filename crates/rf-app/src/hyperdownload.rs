@@ -52,7 +52,7 @@ fn host_file(settings: &crate::settings::Settings, data: &Path, me: Option<&Path
 pub fn register_host_with(settings: &crate::settings::Settings) {
     let (Some(exe), Some(data)) = (crate::addons::program(ID), data_dir()) else { return };
     let Some(dir) = exe.parent() else { return };
-    let me = std::env::current_exe().ok();
+    let me = std::env::current_exe().ok().map(|e| rf_win::package::launch_path(&e));
     let host = host_file(settings, &data, me.as_deref());
     let _ = std::fs::write(dir.join("host.json"), serde_json::to_vec_pretty(&host).unwrap_or_default());
     let origins: Vec<String> = EXTENSION_IDS.iter().map(|id| format!("chrome-extension://{id}/")).collect();

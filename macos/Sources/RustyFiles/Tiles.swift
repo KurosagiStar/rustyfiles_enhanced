@@ -42,6 +42,9 @@ final class ThumbnailCache {
         return c
     }()
     private var failed: Set<String> = []
+    /// The paths pictures were kept for (NSCache can't be walked): `forget(under:)` finds a
+    /// folder's among them without listing the folder again (issue 1693).
+    private var keys: Set<String> = []
     private var pending: [String: [(NSImage) -> Void]] = [:]
 
     func cached(_ path: String) -> NSImage? { images.object(forKey: path as NSString) }
@@ -68,6 +71,7 @@ final class ThumbnailCache {
                 }
                 let image = NSImage(cgImage: cg, size: NSSize(width: CGFloat(cg.width) / scale, height: CGFloat(cg.height) / scale))
                 ThumbnailCache.shared.images.setObject(image, forKey: path as NSString, cost: cg.bytesPerRow * cg.height)
+                ThumbnailCache.shared.keys.insert(path)
                 waiting.forEach { $0(image) }
             }
         }
@@ -77,13 +81,16 @@ final class ThumbnailCache {
     func clear() {
         images.removeAllObjects()
         failed = []
+        keys = []
     }
 
-    /// Forgets a folder's thumbnails (its files changed).
+    /// Forgets a folder's thumbnails (its files changed). Only the paths kept are looked at: the
+    /// folder is not listed again, which on a slow share held up the window (issue 1693).
     func forget(under dir: String) {
         let prefix = dir.hasSuffix("/") ? dir : dir + "/"
-        // (NSCache can't be walked: the folder's own pictures are dropped by name)
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] { images.removeObject(forKey: (prefix + name) as NSString) }
+        let gone = keys.filter { $0.hasPrefix(prefix) }
+        for path in gone { images.removeObject(forKey: path as NSString) }
+        keys.subtract(gone)
         failed = failed.filter { !$0.hasPrefix(prefix) }
     }
 }
