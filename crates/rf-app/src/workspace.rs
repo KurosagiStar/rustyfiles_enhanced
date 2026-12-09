@@ -3194,7 +3194,10 @@ impl Workspace {
         let roomy = fit_names || tab_w >= 110.;
         let close_buttons = cx.global::<crate::settings::Settings>().tab_close_buttons;
         let mut tab_claimed = false;
-        let windows_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
+        let (windows_theme, windows_tab_icons) = {
+            let s = cx.global::<crate::settings::Settings>();
+            (s.windows_file_explorer_theme, s.windows_file_explorer_theme || s.sidebar_windows_icons)
+        };
         // tabs of folders with the same name: each gets a folder above it that tells them apart (issue 243)
         let hints = tab_hints(&self.tabs.iter().map(|t| t.view().read(cx).location().path().map(Path::to_path_buf)).collect::<Vec<_>>());
         for (i, tab) in self.tabs.iter().enumerate() {
@@ -3207,16 +3210,20 @@ impl Workspace {
             let custom = tab.name.clone();
             let title = custom.clone().unwrap_or(title);
             let tab_dir = location.path().map(Path::to_path_buf);
-            let shell_tab_icon = if windows_theme && matches!(&location, Location::Path(_)) {
-                tab_dir.as_ref().and_then(|path| {
-                    self.images.update(cx, |images, cx| {
-                        images.shell_icon_ui(&path.to_string_lossy(), 16, cx)
-                    })
-                })
+            let shell_tab_icon = if windows_tab_icons {
+                match &location {
+                    Location::Path(path) => self.images.update(cx, |images, cx| images.shell_icon_ui(&path.to_string_lossy(), 16, cx)),
+                    Location::Shell { parsing, .. } => self.images.update(cx, |images, cx| images.shell_icon_ui(parsing, 16, cx)),
+                    Location::RecycleBin => {
+                        let state = self.places.read(cx).recycle_full.map_or(0, |full| if full { 2 } else { 1 });
+                        self.images.update(cx, |images, cx| images.shell_icon_state_ui("::{645ff040-5081-101b-9f08-00aa002f954e}", 16, state, cx))
+                    }
+                    _ => None,
+                }
             } else {
                 None
             };
-            let windows_home_tab = windows_theme && matches!(&location, Location::Home);
+            let windows_home_tab = windows_tab_icons && matches!(&location, Location::Home);
             let term_dir = tab_terminal.then(|| tab_terminal_dir(&location)).flatten().filter(|_| !pinned);
             let path_title: Option<SharedString> = tab_dir.as_ref().filter(|_| tab_path && custom.is_none()).map(|d| d.display().to_string().into());
             // A dual-pane tab shows both panes' folders, left pane first ("ebooks | Children of Time"), instead of only the focused
@@ -6364,6 +6371,8 @@ impl Workspace {
         let dur_enabled = cx.global::<crate::settings::Settings>().statusbar_media_duration;
         self.active_tab().update(cx, |tab, cx| tab.sync_selection_duration(in_folder && dur_enabled, cx));
         let tab = self.active_tab().read(cx);
+        let cur_view_mode = tab.view_mode;
+        let cur_grid_style = tab.grid_style;
         let count = tab.item_count();
         let (sel, sel_size, has_dir) = tab.selection_summary();
         let sel_dur = if dur_enabled { tab.selection_duration() } else { None };
@@ -6527,7 +6536,33 @@ impl Workspace {
                             .on_click(|_, _, cx| crate::addons_page::update_waiting_now(cx))
                     }))
                     .children(ms.filter(|_| in_folder && perf).map(|ms| format!("{ms} ms")))
-                    .children(perf.then(|| render_backend_badge(p))),
+                    .children(perf.then(|| render_backend_badge(p)))
+                    .when(in_folder, |d| {
+                        let details_on = cur_view_mode == ViewMode::Details;
+                        let grid_on = cur_view_mode == ViewMode::Grid && cur_grid_style == crate::folder_view::GridStyle::Tiles;
+                        let view_btn = |id: &'static str, icon_l: L, active: bool, tip: &'static str, mode: ViewMode| {
+                            h_flex()
+                                .id(id)
+                                .size(px(22.))
+                                .items_center()
+                                .justify_center()
+                                .rounded(theme::RADIUS_SM)
+                                .when(active, |b| b.bg(p.hover).text_color(p.text))
+                                .when(!active, |b| b.text_color(p.text_secondary).hover(|s| s.bg(p.hover).text_color(p.text)))
+                                .child(Icon::new(icon_l).size(px(13.)))
+                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.active_tab().update(cx, |v, cx| v.set_layout(mode, crate::folder_view::GridStyle::Tiles, cx));
+                                }))
+                        };
+                        d.child(
+                            h_flex()
+                                .gap_0p5()
+                                .items_center()
+                                .child(view_btn("sb-v-details", L::List, details_on, t!("Detaylar  (Ctrl+Shift+1)"), ViewMode::Details))
+                                .child(view_btn("sb-v-grid", L::LayoutGrid, grid_on, t!("Izgara  (Ctrl+Shift+2)"), ViewMode::Grid)),
+                        )
+                    }),
             )
     }
 }
