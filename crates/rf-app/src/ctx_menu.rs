@@ -1170,12 +1170,17 @@ impl FolderView {
                 return;
             }
             BarMenu::View { dual, shelf } => {
+                let st = cx.global::<crate::settings::Settings>();
+                let preview_on = st.preview_open;
+                let sidebar_on = st.sidebar_open;
+                let checkboxes_on = st.show_checkboxes;
+                let extensions_on = st.show_extensions;
                 let mut v = layout_items(&me, self.view_mode, self.grid_style, cx);
                 v.push(Item::Separator);
                 v.push(
-                    Item::action(t!("Gizli öğeleri göster"), icon(L::Eye), act(&me, |v, _, cx| v.toggle_hidden(cx)))
-                        .checked(self.filter.show_hidden)
-                        .hint(crate::keymap_editor::menu_keys("Ctrl+H", cx)),
+                    Item::action(t!("Önizleme paneli"), icon(L::PanelRight), |w, cx| w.dispatch_action(Box::new(crate::actions::TogglePreview), cx))
+                        .checked(preview_on)
+                        .hint(crate::keymap_editor::menu_keys("Alt+P", cx)),
                 );
                 v.push(
                     Item::action(t!("Çift panel"), icon(L::Columns2), |w, cx| w.dispatch_action(Box::new(crate::actions::ToggleDualPane), cx))
@@ -1183,6 +1188,25 @@ impl FolderView {
                         .hint("Ctrl+Shift+D"),
                 );
                 v.push(Item::action(t!("Raf"), icon(L::Inbox), |w, cx| w.dispatch_action(Box::new(crate::actions::ToggleShelf), cx)).checked(shelf));
+                v.push(Item::Separator);
+                let show_items = vec![
+                    Item::action(t!("Gezinti bölmesi"), icon(L::PanelLeft), |w, cx| w.dispatch_action(Box::new(crate::actions::ToggleSidebar), cx))
+                        .checked(sidebar_on)
+                        .hint(crate::keymap_editor::menu_keys("Ctrl+B", cx)),
+                    Item::Separator,
+                    Item::action(t!("Öğe onay kutuları"), icon(L::SquareCheck), |_, cx| {
+                        crate::settings::update(cx, |s| s.show_checkboxes = !s.show_checkboxes);
+                    })
+                    .checked(checkboxes_on),
+                    Item::action(t!("Dosya adı uzantıları"), icon(L::FileType), |_, cx| {
+                        crate::settings::update(cx, |s| s.show_extensions = !s.show_extensions);
+                    })
+                    .checked(extensions_on),
+                    Item::action(t!("Gizli öğeleri göster"), icon(L::Eye), act(&me, |v, _, cx| v.toggle_hidden(cx)))
+                        .checked(self.filter.show_hidden)
+                        .hint(crate::keymap_editor::menu_keys("Ctrl+H", cx)),
+                ];
+                v.push(Item::sub(t!("Göster"), MenuIcon::None, show_items));
                 v
             }
         };
