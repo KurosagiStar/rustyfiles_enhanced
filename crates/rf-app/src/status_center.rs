@@ -1705,9 +1705,17 @@ fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, rec
     let mark = Arc::new(std::sync::Mutex::new(None::<std::path::PathBuf>));
     let marker = mark.clone();
     let listed = paths.clone();
+    let tag_cleanup = paths.clone();
     let (reread, noted) = reread_after();
     let on_done: OnDone = Box::new(move |_, cx: &mut App| {
         reread(cx);
+        // Issues #1013 & #1722: drop tag associations for paths that were actually deleted.
+        let gone: Vec<std::path::PathBuf> = tag_cleanup.iter().filter(|p| !p.exists()).cloned().collect();
+        if !gone.is_empty() && cx.global::<crate::tags::Tags>().0.clone().removed(&gone) {
+            crate::tags::update(cx, |t| {
+                t.removed(&gone);
+            });
+        }
         if !permanent {
             crate::workspace::reload_bins(cx);
         }
