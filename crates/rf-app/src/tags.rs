@@ -21,15 +21,15 @@ fn save_tx() -> &'static mpsc::Sender<(u64, TagStore)> {
     TX.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<(u64, TagStore)>();
         let _ = std::thread::Builder::new().name("rf-tags-save".into()).spawn(move || {
-            while let Ok((mut gen, mut snapshot)) = rx.recv() {
+            while let Ok((mut seq, mut snapshot)) = rx.recv() {
                 // Coalesce any queued newer snapshots so we only persist the latest state.
-                while let Ok((next_gen, next_snap)) = rx.try_recv() {
-                    if next_gen >= gen {
-                        gen = next_gen;
+                while let Ok((next_seq, next_snap)) = rx.try_recv() {
+                    if next_seq >= seq {
+                        seq = next_seq;
                         snapshot = next_snap;
                     }
                 }
-                if gen < SAVE_GEN.load(Ordering::Acquire) {
+                if seq < SAVE_GEN.load(Ordering::Acquire) {
                     continue;
                 }
                 if let Some(p) = path()
@@ -87,8 +87,8 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut TagStore)) {
     }
     cx.update_global::<Tags, _>(|t, _| f(&mut t.0));
     let snapshot = cx.global::<Tags>().0.clone();
-    let gen = SAVE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
-    let _ = save_tx().send((gen, snapshot));
+    let seq = SAVE_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    let _ = save_tx().send((seq, snapshot));
     cx.refresh_windows();
 }
 
