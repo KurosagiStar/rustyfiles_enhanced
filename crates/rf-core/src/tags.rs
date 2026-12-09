@@ -147,6 +147,23 @@ impl TagStore {
         }
     }
 
+    /// Drop tag associations for deleted files/folders and any tagged descendants inside them
+    /// (issues #1013 & #1722), so recreating a folder at the same path does not resurrect old tags.
+    pub fn removed(&mut self, paths: &[PathBuf]) -> bool {
+        let mut changed = false;
+        for p in paths {
+            let k = key(p);
+            let prefix_bs = format!("{k}\\");
+            let prefix_fs = format!("{k}/");
+            let before = self.items.len();
+            self.items.retain(|ek, _| ek != &k && !ek.starts_with(&prefix_bs) && !ek.starts_with(&prefix_fs));
+            if self.items.len() != before {
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Loads the tag store, distinguishing transient I/O errors (such as a sharing-violation lock)
     /// from missing or genuinely corrupt JSON files (issue #1633).
     pub fn try_load(path: &Path) -> std::io::Result<Self> {
@@ -240,5 +257,20 @@ mod tests {
 
         s.toggle(&[folder.clone()], 3);
         assert_eq!(s.first_color(&folder), Some(0x0A84FF));
+    }
+
+    #[test]
+    fn removed_drops_deleted_folder_and_descendants_only() {
+        let mut s = TagStore::default();
+        let dir = PathBuf::from(r"C:\Work\Sub");
+        let child = PathBuf::from(r"C:\Work\Sub\file.txt");
+        let sibling = PathBuf::from(r"C:\Work\Sub2\other.txt");
+        s.toggle(&[dir.clone(), child.clone(), sibling.clone()], 5);
+
+        assert!(s.removed(&[dir.clone()]));
+        assert!(!s.has(&dir, 5));
+        assert!(!s.has(&child, 5));
+        assert!(s.has(&sibling, 5));
+        assert!(!s.removed(&[dir]));
     }
 }
