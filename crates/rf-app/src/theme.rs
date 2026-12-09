@@ -138,8 +138,8 @@ impl Palette {
             content_bg: hexa(0x141414, 0.45),
             address_bg: hexa(0x000000, 0.0),
             toolbar_bg: hexa(0x000000, 0.0),
-            card_bg: hex(0x2C2C2C),
-            bar_bg: hexa(0x2C2C2C, 0.0),
+            card_bg: hex(0x202020),
+            bar_bg: hexa(0x202020, 0.0),
             tile_bg: hexa(0xFFFFFF, 0.0512),
             tile_hover: hexa(0xFFFFFF, 0.0837),
             border: hexa(0xFFFFFF, 0.08),
@@ -294,7 +294,7 @@ pub fn cleartype_popup_fill(p: &Palette) -> Option<Hsla> {
     if black_popups() {
         return Some(p.window_bg);
     }
-    cleartype_solid().then(|| if p.dark { hex(0x2C2C2C) } else { hex(0xF9F9F9) })
+    cleartype_solid().then(|| if p.dark { hex(0x202020) } else { hex(0xF9F9F9) })
 }
 
 /// [`window_material`] for a MAIN window: on a Windows without materials it may still have Acrylic, the old blur behind it, when that
@@ -322,15 +322,16 @@ pub fn popup_fill(p: &Palette) -> Option<Hsla> {
         return Some(p.window_bg);
     }
     if !crate::settings::materials_available() {
-        return Some(if p.dark { hex(0x2C2C2C) } else { hex(0xF9F9F9) });
+        return Some(if p.dark { hex(0x202020) } else { hex(0xF9F9F9) });
+    }
+    // Dark: bare system Acrylic is too bright/grey compared to the dark window (#202020 / #141414);
+    // add a dark veil over Acrylic just like light mode adds a near-white veil.
+    if p.dark {
+        return Some(hexa(0x1C1C1C, 0.75));
     }
     // Light: Windows' own light menus put a dense near-white layer over their Acrylic (luminosity ~0.85). The bare system Acrylic is
     // thin in light, so a menu over dark windows or a dark wallpaper came out grey and darker than the app (user, 2026-12-03).
-    (!p.dark).then(|| {
-        let mut c = hex(0xF9F9F9);
-        c.a = 0.8;
-        c
-    })
+    Some(hexa(0xF9F9F9, 0.8))
 }
 
 /// The alpha of `window_bg` and `content_bg` over a window that shows glass, for the surface value (0..=100) of the HyperGlass
