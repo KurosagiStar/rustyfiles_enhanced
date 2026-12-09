@@ -147,24 +147,27 @@ impl TagStore {
         }
     }
 
-    pub fn load(path: &Path) -> Self {
+    /// Loads the tag store, distinguishing transient I/O errors (such as a sharing-violation lock)
+    /// from missing or genuinely corrupt JSON files (issue #1633).
+    pub fn try_load(path: &Path) -> std::io::Result<Self> {
         let text = match crate::read_config(path) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
-            Err(_) => {
-                crate::backup_corrupt(path);
-                return Self::default();
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e),
         };
         match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
-            Ok(store) => store,
+            Ok(store) => Ok(store),
             Err(_) => {
-                // Unreadable: keep it aside instead of letting the next save overwrite the
+                // Unreadable JSON: keep it aside instead of letting the next save overwrite the
                 // user's tags with an empty store.
                 crate::backup_corrupt(path);
-                Self::default()
+                Ok(Self::default())
             }
         }
+    }
+
+    pub fn load(path: &Path) -> Self {
+        Self::try_load(path).unwrap_or_default()
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
