@@ -213,6 +213,54 @@ pub fn system_formats() -> ClockFormats {
     }
 }
 
+/// Whether a Windows date pattern contains unquoted day-of-week (`ddd`/`dddd`) or
+/// month-name (`MMM`/`MMMM`) tokens that require locale word tables.
+pub fn pattern_has_word_tokens(pattern: &str) -> bool {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\'' {
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '\'' {
+                    if chars.get(i + 1) == Some(&'\'') {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if matches!(c, 'd' | 'M') {
+            let mut n = 1;
+            while chars.get(i + n) == Some(&c) {
+                n += 1;
+            }
+            if n >= 3 {
+                return true;
+            }
+            i += n;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Today's date in the user's short form via `GetDateFormatEx(DATE_SHORTDATE)`, preserving
+/// localised day-of-week and month names when configured in Windows regional settings.
+pub fn short_date_formatted() -> Option<String> {
+    use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx};
+    let mut buf = [0u16; 128];
+    // SAFETY: `buf` is a valid writable UTF-16 buffer; null pointers select the user's default locale and current date.
+    let n = unsafe { GetDateFormatEx(windows::core::PCWSTR::null(), DATE_SHORTDATE, None, windows::core::PCWSTR::null(), Some(&mut buf), windows::core::PCWSTR::null()) };
+    (n > 1).then(|| crate::wide::from_wide(&buf)).filter(|s| !s.is_empty())
+}
+
 /// Today's date in the user's long form ("20 Kasım 2026 Perşembe", "Thursday, November 20, 2026"), as Windows' taskbar clock
 /// shows it in its tooltip. `None` when Windows cannot say.
 pub fn long_date() -> Option<String> {
@@ -231,7 +279,16 @@ pub fn system_lines(seconds: bool) -> ClockLines {
     if seconds {
         f.time = locale_string(LOCALE_STIMEFORMAT).unwrap_or_else(|| "HH:mm:ss".into());
     }
-    lines(&local_time(), &f)
+    let mut out = lines(&local_time(), &f);
+    // Issue #1664: when the user's Windows short-date format includes day-of-week or
+    // month names (`ddd`/`dddd`, `MMM`/`MMMM`), delegate to `GetDateFormatEx` so Windows
+    // renders the localised words instead of falling back to numbers.
+    if pattern_has_word_tokens(&f.date)
+        && let Some(date) = short_date_formatted()
+    {
+        out.date = date;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -295,6 +352,18 @@ mod tests {
     fn the_defaults_are_sane() {
         let l = lines(&at(8, 8), &ClockFormats::default());
         assert_eq!((l.time.as_str(), l.date.as_str()), ("08:08", "12.11.2026"));
+    }
+
+    #[test]
+    fn word_tokens_are_detected_outside_quotes() {
+        assert!(!pattern_has_word_tokens("dd.MM.yyyy"));
+        assert!(!pattern_has_word_tokens("M/d/yyyy"));
+        assert!(!pattern_has_word_tokens("'ddd' dd.MM.yyyy"));
+        assert!(!pattern_has_word_tokens("'it''s MMM' dd.MM.yyyy"));
+        assert!(pattern_has_word_tokens("ddd, dd.MM.yyyy"));
+        assert!(pattern_has_word_tokens("dddd d MMM yyyy"));
+        assert!(pattern_has_word_tokens("dd-MMM-yy"));
+        assert!(pattern_has_word_tokens("MMMM yyyy"));
     }
 
     /// Read-only: the machine's own formats make two non-empty lines.
