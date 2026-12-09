@@ -5941,13 +5941,14 @@ impl Workspace {
         // network drives under Network instead (discussion 1174): their rows are made with the others and put there below
         let net_apart = shown("network") && cx.global::<crate::settings::Settings>().sidebar_network_drives_apart;
         let is_net = |d: &rf_win::drives::Drive| net_apart && d.kind == rf_win::drives::DriveKind::Network;
+        let has_drives = drives.iter().any(|d| !is_net(d)) || !drive_places.is_empty();
         if shown("this_pc") {
             let this_pc_loc = Location::Shell {
                 parsing: "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}".into(),
                 name: t!("Bu bilgisayar").into(),
             };
             let this_pc_active = cur == this_pc_loc;
-            col = col.child(self.sidebar_item_with_shell_icon(
+            let row = self.sidebar_item_with_shell_icon(
                 "sb-this-pc".into(),
                 L::Monitor,
                 p.accent,
@@ -5960,9 +5961,26 @@ impl Workspace {
                 cx,
                 &[],
                 Some("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
-            ));
-        }
-        if drives.iter().any(|d| !is_net(d)) || !drive_places.is_empty() {
+            );
+            if !rail && has_drives {
+                let chev = div()
+                    .id("sb-this-pc-fold")
+                    .size(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme::RADIUS_SM)
+                    .hover(|s| s.bg(p.hover))
+                    .child(Icon::new(if drives_folded { L::ChevronRight } else { L::ChevronDown }).size(px(12.)).text_color(p.text_tertiary))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        crate::settings::update(cx, |s| s.toggle_sidebar_section("drives"));
+                    }));
+                col = col.child(h_flex().w_full().items_center().child(chev).child(div().flex_1().min_w_0().child(row)));
+            } else {
+                col = col.child(row);
+            }
+        } else if has_drives {
             col = col.child(self.sidebar_fold(header(t!("Sürücüler")), t!("Sürücüler"), "drives", drives_folded, rail, p, cx));
         }
         // (a folded section's rows are not made at all; the network drives listed under Network go with that section, not this one)
@@ -6011,6 +6029,8 @@ impl Workspace {
             );
             if is_net(&d) {
                 net_drive_rows.push(row.into_any_element());
+            } else if shown("this_pc") && !rail {
+                col = col.child(div().w_full().pl(px(18.)).child(row));
             } else {
                 col = col.child(row);
             }
@@ -7601,7 +7621,8 @@ impl Render for Workspace {
         let commandbar = (show_commandbar && show_toolbar).then(|| self.render_commandbar(&p, cx).into_any_element());
         // (Settings › "The command bar over the list only" keeps it over the list in the Windows look too, clear of the sidebar)
         let over_list = cx.global::<crate::settings::Settings>().commandbar_over_list;
-        let (top_commandbar, content_commandbar) = if windows_theme && !over_list { (commandbar, None) } else { (None, commandbar) };
+        // Full-width command bar above sidebar + content (Win11 Explorer layout) unless `commandbar_over_list` is set.
+        let (top_commandbar, content_commandbar) = if !over_list { (commandbar, None) } else { (None, commandbar) };
         let filter_strip = self.render_filter_bar(&p, window, cx);
         // Adaptive layout (as Files does): a narrow window gives the list its room first by
         // hiding the preview, then the sidebar. The settings themselves are not changed.
