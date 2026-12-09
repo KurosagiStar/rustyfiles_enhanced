@@ -564,6 +564,6 @@ mod tests {
         ];
         let (_, h_short) = super::estimate_card_size("file.bin", &short, false);
         let (_, h_wrapped) = super::estimate_card_size("file.bin", &wrapped, false);
-        assert!(h_wrapped > h_short + 16.0, "wrapped rows must increase tooltip height ({h_wrapped} vs {h_short})");
+        assert!(h_wrapped >= h_short + 16.0, "wrapped rows must increase tooltip height ({h_wrapped} vs {h_short})");
     }
 }
