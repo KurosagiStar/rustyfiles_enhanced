@@ -33,7 +33,7 @@ pub struct Foreground {
 pub const UWP_FRAME_CLASS: &str = "ApplicationFrameWindow";
 
 /// Window classes of the shell: they may cover the whole screen without being a full-screen application.
-pub const SHELL_CLASSES: [&str; 8] = [
+pub const SHELL_CLASSES: [&str; 12] = [
     "Progman",
     "WorkerW",
     "Shell_TrayWnd",
@@ -42,11 +42,53 @@ pub const SHELL_CLASSES: [&str; 8] = [
     "XamlExplorerHostIslandWindow",
     "MultitaskingViewFrame",
     "TaskListThumbnailWnd",
+    // Issues #1695 & #1538: Windows 11 Clipboard (Win+V), Emoji (Win+.), and Input Switcher
+    // overlays span monitors as transparent windows and must not hide the dock.
+    "Shell_InputSwitchTopLevelWindow",
+    "Xaml_WindowedPopupClass",
+    "Windows.UI.Input.InputSite.WindowClass",
+    "InputApp",
 ];
 
 /// Whether `class` (a window class name) belongs to the shell.
 pub fn is_shell_class(class: &str) -> bool {
     SHELL_CLASSES.iter().any(|c| c.eq_ignore_ascii_case(class))
+}
+
+/// Process image names whose overlay windows belong to the Windows shell (e.g. Win+V clipboard
+/// history and Win+. emoji picker hosted by `TextInputHost.exe`, issues #1695 & #1538).
+pub fn is_shell_process_name(image_path: &str) -> bool {
+    let base = image_path.rsplit(['\\', '/']).next().unwrap_or(image_path);
+    matches!(
+        base.to_ascii_lowercase().as_str(),
+        "textinputhost.exe" | "shellexperiencehost.exe" | "startmenuexperiencehost.exe"
+    )
+}
+
+fn is_shell_process(pid: u32) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    use windows::core::PWSTR;
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: `OpenProcess` with `PROCESS_QUERY_LIMITED_INFORMATION` is read-only; handle is closed before returning.
+    let Ok(proc) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return false;
+    };
+    let mut buf = [0u16; 260];
+    let mut len = buf.len() as u32;
+    // SAFETY: `proc` is a valid process handle and `buf` has capacity `len`.
+    let ok = unsafe { QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }.is_ok();
+    // SAFETY: `proc` was returned by `OpenProcess` above and is closed exactly once.
+    let _ = unsafe { CloseHandle(proc) };
+    if !ok || len == 0 {
+        return false;
+    }
+    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    is_shell_process_name(&path)
 }
 
 /// The decision: `fg` is the window in front (`None`: nothing is, or it could not be read), `monitor` the primary monitor's whole
@@ -102,14 +144,19 @@ pub(crate) fn window_info(h: windows::Win32::Foundation::HWND) -> Option<Foregro
         let n = GetClassNameW(h, &mut class);
         let class = String::from_utf16_lossy(&class[..n.max(0) as usize]);
         let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+        let own = pid == GetCurrentProcessId();
+        let shell = is_shell_class(&class)
+            || crate::desktop::cover::is_cover(h.0 as isize)
+            || crate::desktop::cover::is_marked_cover(h.0 as isize)
+            || (!own && is_shell_process(pid));
         Some(Foreground {
             rect: Rect::new(r.left, r.top, r.right, r.bottom),
             // (our own desktop's cover windows are the desktop: never a full-screen application, whichever process asks - the first
             // test knows this process's covers, the second reads the mark every cover of a build with this change carries, so that the
             // cover of ANOTHER host process of such a build is not taken for a game either. A cover of an older build carries no mark
             // and is not recognised; the cover pin, not this test, is what keeps a cover from ever reaching all four edges)
-            shell: is_shell_class(&class) || crate::desktop::cover::is_cover(h.0 as isize) || crate::desktop::cover::is_marked_cover(h.0 as isize),
-            own: pid == GetCurrentProcessId(),
+            shell,
+            own,
             caption: has_caption(style),
             maximized_frame: has_maximized_frame(style),
             borderless_popup: is_borderless_popup(style),
@@ -344,7 +391,15 @@ mod tests {
         assert!(is_shell_class("Progman"));
         assert!(is_shell_class("workerw"));
         assert!(is_shell_class("Shell_TrayWnd"));
+        assert!(is_shell_class("Shell_InputSwitchTopLevelWindow"));
+        assert!(is_shell_class("Xaml_WindowedPopupClass"));
+        assert!(is_shell_class("Windows.UI.Input.InputSite.WindowClass"));
+        assert!(is_shell_class("InputApp"));
         assert!(!is_shell_class("Chrome_WidgetWin_1"));
+        assert!(is_shell_process_name(r"C:\Windows\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\TextInputHost.exe"));
+        assert!(is_shell_process_name("ShellExperienceHost.exe"));
+        assert!(is_shell_process_name("StartMenuExperienceHost.exe"));
+        assert!(!is_shell_process_name(r"C:\Program Files\Game\game.exe"));
         assert!(has_caption(0x00C0_0000 | 0x1000_0000));
         assert!(!has_caption(0x8000_0000)); // WS_POPUP alone
         assert!(!has_caption(0x0080_0000)); // WS_BORDER alone
