@@ -9759,9 +9759,6 @@ fn autoscroll_layer(anchor: Point<Pixels>, p: &Palette, cx: &mut Context<FolderV
         .into_any_element()
 }
 
-#[allow(dead_code)]
-fn _assert_category_used(_: Category) {}
-
 /// `RUSTYFILES_TRACE_LIVE=1`: log listing and live-update timings (benchmarks).
 fn trace_live() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

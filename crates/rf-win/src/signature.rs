@@ -57,12 +57,6 @@ const OID_NESTED_SIGNATURE: &str = "1.3.6.1.4.1.311.2.4.1";
 const OID_RFC3161_TIMESTAMP: &str = "1.3.6.1.4.1.311.3.3.1";
 const OID_COUNTER_SIGN: &str = "1.2.840.113549.1.9.6";
 
-/// A FILETIME as Unix milliseconds.
-fn filetime_ms(ft: FILETIME) -> i64 {
-    let t = ((ft.dwHighDateTime as i64) << 32) | ft.dwLowDateTime as i64;
-    (t - 116_444_736_000_000_000) / 10_000
-}
-
 fn digest_name(oid: &str) -> String {
     match oid {
         "2.16.840.1.101.3.4.2.1" | "2.16.840.1.101.3.4.2.1.0" => "sha256".into(),
@@ -150,7 +144,7 @@ unsafe fn legacy_time(encoded: &[u8]) -> Option<i64> {
             )
             .is_ok();
             if ok {
-                found = Some(filetime_ms(ft));
+                found = Some(crate::datefmt::filetime_ms(ft));
                 break;
             }
         }
@@ -174,7 +168,7 @@ unsafe fn rfc3161_time(encoded: &[u8]) -> Option<i64> {
                 if CryptMsgGetParam(msg, CMSG_CONTENT_PARAM, 0, Some(content.as_mut_ptr().cast()), &mut len).is_ok() {
                     content.truncate(len as usize);
                     if let Some(p) = decode_alloc(TIMESTAMP_INFO, &content) {
-                        result = Some(filetime_ms((*(p as *const CRYPT_TIMESTAMP_INFO)).ftTime));
+                        result = Some(crate::datefmt::filetime_ms((*(p as *const CRYPT_TIMESTAMP_INFO)).ftTime));
                         free_local(p);
                     }
                 }

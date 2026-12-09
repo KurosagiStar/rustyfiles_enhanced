@@ -142,11 +142,6 @@ pub fn shortcut_entries() -> Vec<(&'static str, &'static str, String)> {
         .collect()
 }
 
-#[allow(dead_code)]
-pub fn shortcut_list() -> Vec<(&'static str, &'static str)> {
-    commands().into_iter().filter(|c| !c.keys.is_empty()).map(|c| (c.label, c.keys)).collect()
-}
-
 pub enum PaletteEvent {
     Dismiss,
     Run(Box<dyn Action>),

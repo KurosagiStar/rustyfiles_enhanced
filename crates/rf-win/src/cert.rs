@@ -20,11 +20,6 @@ pub struct CertInfo {
 const SIMPLE_DISPLAY: u32 = 4; // CERT_NAME_SIMPLE_DISPLAY_TYPE
 const ISSUER: u32 = 1; // CERT_NAME_ISSUER_FLAG
 
-fn filetime_ms(low: u32, high: u32) -> i64 {
-    let t = ((high as i64) << 32) | low as i64;
-    (t - 116_444_736_000_000_000) / 10_000
-}
-
 /// DER as is; Base64 / PEM decoded.
 fn der(data: &[u8]) -> Option<Vec<u8>> {
     if data.first() == Some(&0x30) {
@@ -60,8 +55,8 @@ pub fn info(path: &Path) -> Option<CertInfo> {
         let out = CertInfo {
             subject: name(0),
             issuer: name(ISSUER),
-            not_before: filetime_ms(ci.NotBefore.dwLowDateTime, ci.NotBefore.dwHighDateTime),
-            not_after: filetime_ms(ci.NotAfter.dwLowDateTime, ci.NotAfter.dwHighDateTime),
+            not_before: crate::datefmt::filetime_ms(ci.NotBefore),
+            not_after: crate::datefmt::filetime_ms(ci.NotAfter),
         };
         let _ = CertFreeCertificateContext(Some(ctx));
         Some(out)
@@ -78,6 +73,6 @@ mod tests {
         std::fs::write(&f, b"not a certificate").unwrap();
         assert_eq!(super::info(&f), None);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(super::filetime_ms(0xd53e8000, 0x019db1de), 0);
+        assert_eq!(crate::datefmt::filetime_ms(windows::Win32::Foundation::FILETIME { dwLowDateTime: 0xd53e8000, dwHighDateTime: 0x019db1de }), 0);
     }
 }

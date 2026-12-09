@@ -42,6 +42,7 @@ mod git_ui;
 mod prompt;
 mod text_menu;
 mod hover_tip;
+mod popup_host;
 mod prop_chooser;
 mod hash_panel;
 mod i18n;

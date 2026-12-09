@@ -8,7 +8,6 @@
 
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::FILETIME;
 use windows::Win32::Storage::EnhancedStorage::{PKEY_DateModified, PKEY_Size};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_FLAGS, SFGAO_FOLDER, SFGAO_STREAM};
@@ -63,11 +62,6 @@ fn display(item: &IShellItem, sigdn: SIGDN) -> Option<String> {
 
 fn attrs(item: &IShellItem, mask: SFGAO_FLAGS) -> SFGAO_FLAGS {
     unsafe { item.GetAttributes(mask).unwrap_or_default() }
-}
-
-fn filetime_ms(ft: FILETIME) -> i64 {
-    let t = (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
-    (t / 10_000) as i64 - 11_644_473_600_000
 }
 
 /// The shell item a parsing name stands for. By the name first; when the shell does not take its own name back, by walking down
@@ -157,7 +151,7 @@ fn child_of(item: &IShellItem) -> Option<ShellChild> {
         if !is_folder {
             size = unsafe { i2.GetUInt64(&PKEY_Size).ok() };
         }
-        modified_ms = unsafe { i2.GetFileTime(&PKEY_DateModified).ok() }.map(filetime_ms).filter(|&m| m > 0);
+        modified_ms = unsafe { i2.GetFileTime(&PKEY_DateModified).ok() }.map(crate::datefmt::filetime_ms).filter(|&m| m > 0);
     }
     Some(ShellChild { name, parsing, is_folder, fs_path, size, modified_ms })
 }

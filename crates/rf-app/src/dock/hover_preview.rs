@@ -46,6 +46,7 @@ use super::backdrop::IslandGlass;
 use super::host;
 use super::popup_win;
 use crate::glass_watch::{self, PopupGlass};
+use crate::popup_host::{self, Made, PopupMachine, PopupSpec, PopupStep};
 use crate::settings::Settings;
 
 /// How often an open preview looks at its windows, the dock and the pointer. The pointer is read here because the toolkit does not
@@ -69,54 +70,62 @@ pub struct IconInfo {
 
 // ---------------------------------------------------------------- the host side
 
-struct Made {
-    handle: WindowHandle<PreviewView>,
-    hwnd: isize,
+#[derive(Default)]
+struct PreviewMachineAdapter(Machine<String>);
+
+impl PopupMachine for PreviewMachineAdapter {
+    type Key = String;
+    type Input = Input<String>;
+
+    fn shown(&self) -> Option<&String> {
+        self.0.shown()
+    }
+    fn input(&mut self, now_ms: u64, input: Self::Input) -> PopupStep<String> {
+        map_preview_step(self.0.input(now_ms, input))
+    }
+    fn tick(&mut self, now_ms: u64) -> PopupStep<String> {
+        map_preview_step(self.0.tick(now_ms))
+    }
+    fn dismiss(&mut self) -> PopupStep<String> {
+        map_preview_step(self.0.dismiss())
+    }
+    fn deadline(&self) -> Option<u64> {
+        self.0.deadline()
+    }
 }
 
-struct PreviewHost {
-    machine: Machine<String>,
+fn map_preview_step(out: Output<String>) -> PopupStep<String> {
+    match out {
+        Output::Open(k) | Output::Swap(k) => PopupStep::Show(k),
+        Output::Close => PopupStep::Hide,
+        Output::Nothing => PopupStep::Nothing,
+    }
+}
+
+#[derive(Default)]
+struct PreviewSpec {
     /// The icon the pointer was last on (what an opening is made from).
     info: Option<IconInfo>,
-    /// The windows of that app as seen when the pointer came onto its icon (handle and process; see `winops::WinRef`). The cards, the
-    /// activation and the close request work from these, so a handle that was reused by another program is never acted on.
+    /// The windows of that app as seen when the pointer came onto its icon (handle and process; see `winops::WinRef`).
     refs: Vec<WinRef>,
     /// Where the open preview is on the screen (device px).
     rect: Rect,
-    made: Option<Made>,
-    /// Clock of the machine.
-    t0: Instant,
-    timer: Option<Task<()>>,
-    looker: Option<Task<()>>,
-    /// The window is on the screen.
-    shown: bool,
-    /// Bumped at every show and hide: a task of an earlier state sees that and does nothing.
-    generation: u64,
     basis: Option<(f32, Rect, i32)>,
     /// Each app's windows in the order they were first seen (`preview::keep_order`): the cards keep their places.
     orders: std::collections::HashMap<String, Vec<isize>>,
 }
 
-impl Global for PreviewHost {}
+impl PopupSpec for PreviewSpec {
+    type Machine = PreviewMachineAdapter;
+    type View = PreviewView;
 
-fn host_g(cx: &mut App) -> &mut PreviewHost {
-    if !cx.has_global::<PreviewHost>() {
-        cx.set_global(PreviewHost {
-            machine: Machine::new(),
-            info: None,
-            refs: Vec::new(),
-            rect: Rect::default(),
-            made: None,
-            t0: Instant::now(),
-            timer: None,
-            looker: None,
-            shown: false,
-            generation: 0,
-            basis: None,
-            orders: std::collections::HashMap::new(),
-        });
+    fn show_now(key: String, started: Instant, cx: &mut App) {
+        show_now(key, started, cx);
     }
-    cx.global_mut::<PreviewHost>()
+
+    fn on_hidden(view: &mut Self::View, window: &mut Window, cx: &mut Context<Self::View>) {
+        view.on_hidden(window, cx);
+    }
 }
 
 fn enabled(cx: &App) -> bool {
@@ -132,27 +141,27 @@ pub fn icon_hover(info: Option<IconInfo>, cx: &mut App) {
         Some(i) => {
             let key = i.app.key.clone();
             let mut refs = winops::refs(&i.app.windows);
-            let host = host_g(cx);
+            let state = &mut popup_host::host_mut::<PreviewSpec>(cx).state;
             // (the app's list follows which of its windows was in front last; the cards do not)
             let now: Vec<isize> = refs.iter().map(|r| r.hwnd).collect();
-            let order = preview::keep_order(host.orders.entry(key.clone()).or_default(), &now);
+            let order = preview::keep_order(state.orders.entry(key.clone()).or_default(), &now);
             refs.sort_by_key(|r| order.iter().position(|h| *h == r.hwnd).unwrap_or(usize::MAX));
             if refs.is_empty() {
-                host.orders.remove(&key);
+                state.orders.remove(&key);
             }
-            host.refs = refs;
-            host.info = Some(i);
+            state.refs = refs;
+            state.info = Some(i);
             Input::Icon(Some(key))
         }
         None => Input::Icon(None),
     };
-    feed(input, cx);
+    popup_host::feed::<PreviewSpec>(input, cx);
 }
 
 /// A button was pressed on an icon.
 pub fn clicked(cx: &mut App) {
-    if cx.has_global::<PreviewHost>() {
-        feed(Input::Click, cx);
+    if popup_host::has_host::<PreviewSpec>(cx) {
+        popup_host::feed::<PreviewSpec>(Input::Click, cx);
     }
 }
 
@@ -160,114 +169,41 @@ pub fn clicked(cx: &mut App) {
 /// does not ask again until the pointer leaves it (issue 570: opening Start showed the terminal's preview for a moment, from an icon
 /// the pointer rested on while the dock's layout moved under it).
 pub fn panel_opening(cx: &mut App) {
-    if cx.has_global::<PreviewHost>() {
-        feed(Input::Click, cx);
+    if popup_host::has_host::<PreviewSpec>(cx) {
+        popup_host::feed::<PreviewSpec>(Input::Click, cx);
     }
 }
 
 /// A menu is open (`true`) or no longer is: no preview meanwhile.
 pub fn block(on: bool, cx: &mut App) {
-    if on || cx.has_global::<PreviewHost>() {
-        feed(Input::Block(on), cx);
+    if on || popup_host::has_host::<PreviewSpec>(cx) {
+        popup_host::feed::<PreviewSpec>(Input::Block(on), cx);
     }
 }
 
 /// The pointer entered or left the preview window.
 fn preview_hover(inside: bool, cx: &mut App) {
-    feed(Input::Preview(inside), cx);
+    popup_host::feed::<PreviewSpec>(Input::Preview(inside), cx);
 }
 
 /// A preview is on the screen (the thin dock stays grown while it is).
 pub fn is_shown(cx: &App) -> bool {
-    cx.try_global::<PreviewHost>().is_some_and(|h| h.shown)
+    popup_host::is_shown::<PreviewSpec>(cx)
 }
 
 /// The toolkit's id of the window, when it has been made.
 pub fn window_ids(cx: &App) -> Vec<WindowId> {
-    cx.try_global::<PreviewHost>().and_then(|h| h.made.as_ref().map(|m| m.handle.window_id())).into_iter().collect()
+    popup_host::window_ids::<PreviewSpec>(cx)
 }
 
 /// The dock ends: the window goes with it.
 pub fn shutdown(cx: &mut App) {
-    if !cx.has_global::<PreviewHost>() {
-        return;
-    }
-    let host = cx.remove_global::<PreviewHost>();
-    if let Some(m) = host.made {
-        let _ = m.handle.update(cx, |v, window, cx| {
-            v.on_hidden(window, cx);
-            window.remove_window();
-        });
-    }
-}
-
-fn feed(input: Input<String>, cx: &mut App) {
-    let host = host_g(cx);
-    let now = host.t0.elapsed().as_millis() as u64;
-    let out = host.machine.input(now, input);
-    act(out, cx);
-    rearm(cx);
-}
-
-fn act(out: Output<String>, cx: &mut App) {
-    match out {
-        Output::Open(key) | Output::Swap(key) => {
-            let started = Instant::now();
-            // (a window is made, shown and styled from the message loop, not from the hover event that asked)
-            cx.spawn(async move |cx| {
-                cx.update(|cx| show_now(key, started, cx));
-            })
-            .detach();
-        }
-        Output::Close => {
-            cx.spawn(async move |cx| {
-                // Hiding makes Windows send the window messages at once, and the toolkit answers them by updating the app: the call is
-                // made here, from the message loop and outside any update, as the panels do. Made inside an update it left "RefCell
-                // already borrowed" errors in the log and the toolkit's idea of the window out of step (seen live).
-                let Some((handle, hwnd)) = cx.update(hide_begin) else { return };
-                geo::hide(hwnd);
-                cx.update(|cx| {
-                    let _ = handle.update(cx, |v, window, cx| v.on_hidden(window, cx));
-                });
-            })
-            .detach();
-        }
-        Output::Nothing => {}
-    }
-}
-
-/// Sleeps until the machine's next deadline, if it has one. A new input replaces the sleep.
-fn rearm(cx: &mut App) {
-    let (due, now) = {
-        let host = host_g(cx);
-        (host.machine.deadline(), host.t0.elapsed().as_millis() as u64)
-    };
-    let timer = due.map(|due| {
-        let wait = due.saturating_sub(now);
-        cx.spawn(async move |cx| {
-            cx.background_executor().timer(Duration::from_millis(wait)).await;
-            cx.update(tick);
-        })
-    });
-    host_g(cx).timer = timer;
-}
-
-fn tick(cx: &mut App) {
-    let Some(host) = cx.try_global::<PreviewHost>() else { return };
-    let now = host.t0.elapsed().as_millis() as u64;
-    let out = cx.global_mut::<PreviewHost>().machine.tick(now);
-    act(out, cx);
-    rearm(cx);
+    popup_host::shutdown::<PreviewSpec>(cx);
 }
 
 /// Closes the preview now, whatever the pointer is doing.
 fn dismiss(cx: &mut App) {
-    if !cx.has_global::<PreviewHost>() {
-        return;
-    }
-    let out = cx.global_mut::<PreviewHost>().machine.dismiss();
-    act(out, cx);
-    rearm(cx);
+    popup_host::dismiss::<PreviewSpec>(cx);
 }
 
 fn on_window_close(cx: &mut App) {
@@ -276,7 +212,7 @@ fn on_window_close(cx: &mut App) {
 
 /// The window, made now if it was not. `None` when it cannot be made.
 fn ensure_window(island: &Rc<RefCell<IslandGlass>>, cx: &mut App) -> Option<(WindowHandle<PreviewView>, isize, bool)> {
-    if let Some(m) = cx.try_global::<PreviewHost>().and_then(|h| h.made.as_ref()) {
+    if let Some(m) = popup_host::try_host::<PreviewSpec>(cx).and_then(|h| h.made.as_ref()) {
         return Some((m.handle, m.hwnd, false));
     }
     let (scale, _, glass) = popup_win::anchor_basis(cx)?;
@@ -293,18 +229,18 @@ fn ensure_window(island: &Rc<RefCell<IslandGlass>>, cx: &mut App) -> Option<(Win
     if let Err(e) = island::make_popup(hwnd) {
         log::warn!("dock: the preview window could not be styled: {e:#}");
     }
-    host_g(cx).made = Some(Made { handle, hwnd });
+    popup_host::host_mut::<PreviewSpec>(cx).made = Some(Made { handle, hwnd });
     Some((handle, hwnd, true))
 }
 
 /// Shows the preview of the app `key` (or swaps to it): its cards, then the window, then the glass and the live pictures.
 fn show_now(key: String, started: Instant, cx: &mut App) {
-    let Some(h) = cx.try_global::<PreviewHost>() else { return };
+    let Some(h) = popup_host::try_host::<PreviewSpec>(cx) else { return };
     if h.machine.shown() != Some(&key) {
         // closed or swapped meanwhile
         return;
     }
-    let Some(info) = h.info.clone().filter(|i| i.app.key == key) else { return };
+    let Some(info) = h.state.info.clone().filter(|i| i.app.key == key) else { return };
     if host::is_fullscreen(cx) {
         dismiss(cx);
         return;
@@ -314,7 +250,7 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
         log::warn!("dock: cannot make the hover preview's window");
         return;
     };
-    let alive: Vec<WinRef> = cx.try_global::<PreviewHost>().map(|h| h.refs.iter().copied().filter(|w| w.is_still()).collect()).unwrap_or_default();
+    let alive: Vec<WinRef> = popup_host::try_host::<PreviewSpec>(cx).map(|h| h.state.refs.iter().copied().filter(|w| w.is_still()).collect()).unwrap_or_default();
     if alive.is_empty() {
         dismiss(cx);
         return;
@@ -336,14 +272,10 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
     let dark = info.glass.borrow().dark();
     let (count, hidden, anchor) = (cards.len(), grid.hidden, info.anchor_x.round() as i32);
     let _ = handle.update(cx, |v, _, cx| v.set_cards(cards, layout, info.icon.clone(), info.icon_small.clone(), scale, cx));
-    let generation = {
-        let host = host_g(cx);
-        host.generation += 1;
-        host.shown = true;
-        host.basis = Some((scale, work, glass.top));
-        host.rect = rect;
-        host.generation
-    };
+    let generation = popup_host::mark_shown::<PreviewSpec>(cx, |s| {
+        s.basis = Some((scale, work, glass.top));
+        s.rect = rect;
+    });
     // show without activating (never brought to the front: the program in front keeps the keyboard), then glass and pictures
     cx.spawn(async move |cx| {
         rf_win::window::set_dark_mode(hwnd, dark);
@@ -358,53 +290,22 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
                 if hidden > 0 { format!(", {hidden} windows not shown") } else { String::new() },
                 if made_now { "; window made for it" } else { "" }
             );
-            start_looking(generation, cx);
+            popup_host::start_looking::<PreviewSpec>(generation, LOOK_EVERY, look_once, cx);
         });
     })
     .detach();
 }
 
-/// The preview is going off the screen (unless it was opened again meanwhile): the host forgets it and gives the window to hide. The
-/// caller hides it outside an update and then tells the view.
-fn hide_begin(cx: &mut App) -> Option<(WindowHandle<PreviewView>, isize)> {
-    let h = cx.try_global::<PreviewHost>()?;
-    if h.machine.shown().is_some() || !h.shown {
-        return None;
-    }
-    let made = h.made.as_ref()?;
-    let (handle, hwnd) = (made.handle, made.hwnd);
-    let h = cx.global_mut::<PreviewHost>();
-    h.shown = false;
-    h.generation += 1;
-    h.looker = None;
-    Some((handle, hwnd))
-}
-
-fn start_looking(generation: u64, cx: &mut App) {
-    let task = cx.spawn(async move |cx| {
-        loop {
-            cx.background_executor().timer(LOOK_EVERY).await;
-            if !cx.update(|cx| look_once(generation, cx)) {
-                break;
-            }
-        }
-    });
-    let host = host_g(cx);
-    if host.generation == generation {
-        host.looker = Some(task);
-    }
-}
-
 /// One look of the open preview: the dock hid or the screen changed (close it); the pointer left both the preview and the dock without
 /// the toolkit saying so (the machine's grace starts); a window has closed (its card goes).
 fn look_once(generation: u64, cx: &mut App) -> bool {
-    let Some(h) = cx.try_global::<PreviewHost>() else { return false };
+    let Some(h) = popup_host::try_host::<PreviewSpec>(cx) else { return false };
     if !h.shown || h.generation != generation {
         return false;
     }
-    let then = h.basis;
+    let then = h.state.basis;
     let key = h.machine.shown().cloned();
-    let rect = h.rect;
+    let rect = h.state.rect;
     let now = popup_win::anchor_basis(cx).map(|(s, w, g)| (s, w, g.top));
     // (the setting switched off while it is open: the pointer's events are not followed any more, so it must not stay)
     if host::is_fullscreen(cx) || now != then || !enabled(cx) {
@@ -418,20 +319,20 @@ fn look_once(generation: u64, cx: &mut App) -> bool {
     if let (Some(cursor), Some((scale, _, glass))) = (geo::cursor(), popup_win::anchor_basis(cx))
         && { let edge = host::dock_edge(cx); let axes = |r| rf_win::dock::layout::edge_axes(r, edge); let pointer = if host::vertical(cx) { (cursor.1, cursor.0) } else { cursor }; preview::pointer_away(pointer, axes(rect), axes(glass), scale, host::size_on(host::active(cx), cx)) }
     {
-        feed(Input::Icon(None), cx);
-        feed(Input::Preview(false), cx);
-        if cx.try_global::<PreviewHost>().is_none_or(|h| h.generation != generation || h.machine.shown().is_none()) {
+        popup_host::feed::<PreviewSpec>(Input::Icon(None), cx);
+        popup_host::feed::<PreviewSpec>(Input::Preview(false), cx);
+        if popup_host::try_host::<PreviewSpec>(cx).is_none_or(|h| h.generation != generation || h.machine.shown().is_none()) {
             return false;
         }
     }
     // the windows that are gone: the list shrinks and the preview is made again from it
-    let host = host_g(cx);
-    let before = host.refs.len();
-    host.refs.retain(|w| w.is_still());
-    if host.refs.len() == before {
+    let state = &mut popup_host::host_mut::<PreviewSpec>(cx).state;
+    let before = state.refs.len();
+    state.refs.retain(|w| w.is_still());
+    if state.refs.len() == before {
         return true;
     }
-    if host.refs.is_empty() {
+    if state.refs.is_empty() {
         dismiss(cx);
         return false;
     }
@@ -445,7 +346,7 @@ fn activate_window(win: WinRef, cx: &mut App) {
     // (the window the card showed is gone, or its number belongs to another program now: nothing is brought forward)
     if !win.is_still() {
         log::debug!("dock: the window of a preview card is gone");
-        feed(Input::Click, cx);
+        popup_host::feed::<PreviewSpec>(Input::Click, cx);
         return;
     }
     let hwnd = win.hwnd;
@@ -457,7 +358,7 @@ fn activate_window(win: WinRef, cx: &mut App) {
             Outcome::Flashed => log::info!("dock: the window would not come forward; its button flashes"),
         }
     });
-    feed(Input::Click, cx);
+    popup_host::feed::<PreviewSpec>(Input::Click, cx);
 }
 
 /// Read at the click, so the switch works on a preview that is already open.
