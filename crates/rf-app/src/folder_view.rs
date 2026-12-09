@@ -8265,7 +8265,7 @@ impl FolderView {
         self.navigate(Location::Path(path), cx);
     }
 
-    fn render_home(&mut self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_home(&mut self, this_pc_only: bool, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let places = self.places.read(cx);
         let pinned = places.pinned.clone();
         let drives = places.drives.clone();
@@ -8276,7 +8276,13 @@ impl FolderView {
             let s = cx.global::<crate::settings::Settings>();
             (s.home_hidden.clone(), s.recent_cleared_ms)
         };
-        let shown = |k: &str| !hidden.iter().any(|h| h == k);
+        let shown = |k: &str| {
+            if this_pc_only {
+                matches!(k, "drives" | "devices" | "network")
+            } else {
+                !hidden.iter().any(|h| h == k)
+            }
+        };
         let recent: Vec<places::Recent> = places.recent.iter().filter(|r| r.used_ms > cleared).cloned().collect();
         let recent_off = places.recent_off;
         // every tag with how many items carry it
@@ -9504,7 +9510,10 @@ impl Render for FolderView {
             self.refresh_auto_cols(window, cx);
         }
         let content = match self.location() {
-            Location::Home => self.render_home(&p, window, cx),
+            Location::Home => self.render_home(false, &p, window, cx),
+            Location::Shell { parsing, .. } if parsing.eq_ignore_ascii_case("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}") => {
+                self.render_home(true, &p, window, cx)
+            }
             Location::Settings => crate::settings_view::render(&p, window, cx, self.lens_owner, &self.settings_scroll),
             Location::DiskUsage(root) => {
                 let root = root.clone();
