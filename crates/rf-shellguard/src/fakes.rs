@@ -12,8 +12,11 @@ use std::rc::Rc;
 use crate::machine::{Message, Millis};
 use crate::statefile::{ShellStateFile, WorkAreaRec};
 use crate::sys::{Clock, Hotkey, HostLaunch, HostLink, PidWait, Processes, Registry, Session, StateStore, Sys, TaskbarVisibility, Ui, Wait, WorkAreas};
+#[cfg(test)]
 use crate::tbfakes::{Desktop, set_visible};
-use crate::tbmodel::{self, HideRecord};
+use crate::tbmodel::HideRecord;
+#[cfg(test)]
+use crate::tbmodel;
 
 pub type Rec = Rc<RefCell<Vec<String>>>;
 
@@ -271,19 +274,26 @@ impl WorkAreas for NullWorkAreas {
 /// one: the sweep and the record-driven show change the pretend windows, with the same ownership rules as the real thing.
 pub struct NullTaskbar {
     pub results: VecDeque<Result<usize, String>>,
+    #[cfg(test)]
     pub desktop: Option<Desktop>,
     rec: Rec,
 }
 
 impl NullTaskbar {
     pub fn new(rec: Rec) -> NullTaskbar {
-        NullTaskbar { results: VecDeque::new(), desktop: None, rec }
+        NullTaskbar {
+            results: VecDeque::new(),
+            #[cfg(test)]
+            desktop: None,
+            rec,
+        }
     }
 }
 
 impl TaskbarVisibility for NullTaskbar {
     fn show_windows_taskbar(&mut self) -> Result<usize, String> {
         self.rec.borrow_mut().push("taskbar.show".into());
+        #[cfg(test)]
         if let (Some(d), None) = (&self.desktop, self.results.front()) {
             let live = d.borrow().clone();
             let targets = tbmodel::plan_sweep(&live);
@@ -299,13 +309,20 @@ impl TaskbarVisibility for NullTaskbar {
         if let Some(r) = self.results.pop_front() {
             return r;
         }
-        let Some(d) = &self.desktop else { return Ok(rec.windows.len()) };
-        let live = d.borrow().clone();
-        let plan = tbmodel::plan_restore(rec, &live);
-        for t in &plan.show {
-            set_visible(d, t, true)?;
+        #[cfg(test)]
+        {
+            let Some(d) = &self.desktop else { return Ok(rec.windows.len()) };
+            let live = d.borrow().clone();
+            let plan = tbmodel::plan_restore(rec, &live);
+            for t in &plan.show {
+                set_visible(d, t, true)?;
+            }
+            Ok(plan.restored_count())
         }
-        Ok(plan.restored_count())
+        #[cfg(not(test))]
+        {
+            Ok(rec.windows.len())
+        }
     }
 }
 

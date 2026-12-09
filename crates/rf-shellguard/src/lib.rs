@@ -29,6 +29,7 @@ pub mod runner;
 pub mod statefile;
 pub mod sys;
 pub mod tbctl;
+#[cfg(test)]
 pub mod tbfakes;
 pub mod tbmodel;
 pub mod tbwork;

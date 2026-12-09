@@ -61,6 +61,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 mod capture;
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub mod check;
 mod cover;

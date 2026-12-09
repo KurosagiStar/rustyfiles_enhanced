@@ -36,6 +36,7 @@
 pub mod adopt;
 pub mod clicks;
 pub mod core;
+#[cfg(any(test, feature = "test-support"))]
 pub mod fakes;
 pub mod handshake;
 pub mod host;
@@ -47,6 +48,7 @@ pub mod pixels;
 pub mod relay;
 pub mod shared;
 pub mod stall;
+#[cfg(any(test, feature = "test-support"))]
 pub mod testkit;
 pub mod traits;
 pub mod view;

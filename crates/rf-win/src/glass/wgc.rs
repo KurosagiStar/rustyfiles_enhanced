@@ -328,6 +328,7 @@ impl Exclusion {
     /// Makes every session send its list again, unchanged, which makes the capture service produce a whole new frame (a frame made
     /// after a configuration change is a full picture). The engine asks for it when a glass moved onto a part of the screen the
     /// mirror does not hold, and the desktop is so still that no frame would come by itself.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn nudge(&mut self) {
         self.bump();
     }
@@ -558,6 +559,7 @@ pub(super) struct SessionMonitor {
     /// How fast the monitor's glass wants frames: slower while none of it is in front (`rest.rs`).
     pace: Pace,
     /// How many times the frame handler ran (frames the capture service announced, whether or not the engine took them).
+    #[allow(dead_code)]
     arrived: Arc<AtomicU64>,
     /// The exclusion version last sent to this session.
     sent: Option<u64>,
@@ -1002,6 +1004,7 @@ impl SessionMonitor {
     }
 
     /// How many times the frame handler has run since the session was made.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn arrived(&self) -> u64 {
         self.arrived.load(Ordering::Relaxed)
     }
@@ -1045,6 +1048,7 @@ impl SessionMonitor {
     }
 
     /// Sets the interval to exactly this many ticks, whatever the policy says (the measurements compare intervals).
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn set_interval_ticks(&mut self, ticks: i64) {
         if self.live.session.SetMinUpdateInterval(TimeSpan { Duration: ticks }).is_ok() {
             self.interval = ticks;
@@ -1052,16 +1056,19 @@ impl SessionMonitor {
     }
 
     /// The refresh rate of the display as last read.
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn hz(&self) -> u32 {
         self.hz
     }
 
     /// What the session says its minimum update interval is (for the measurements).
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn reported_interval(&self) -> Option<i64> {
         self.live.session.MinUpdateInterval().ok().map(|t| t.Duration)
     }
 
     /// The list the session reports, for the manual check: `None` when it has none yet (the call succeeds with a null pointer then).
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) unsafe fn reported_list(&self) -> Option<Vec<u64>> {
         let mut raw: *mut c_void = std::ptr::null_mut();
         self.live.disp.GetWindowExclusionList(&mut raw).ok().ok()?;

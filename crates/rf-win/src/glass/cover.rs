@@ -200,6 +200,7 @@ pub(super) fn covered_windows(mine: &[(isize, Rc)]) -> BTreeMap<isize, bool> {
 }
 
 /// One top-level window that meets a rectangle, as the survey of [`survey`] saw it.
+#[cfg(any(test, feature = "test-support"))]
 pub(super) struct Surveyed {
     pub class: String,
     pub pid: u32,
@@ -216,6 +217,7 @@ pub(super) struct Surveyed {
 
 /// Every visible, not minimised top-level window that meets `target`, from the top of the z order down, with what the walk thinks of it
 /// (for the manual check `examples/glass_cover_probe.rs`; reads windows only).
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn survey(target: Rc) -> Vec<Surveyed> {
     unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
         let (target, out) = unsafe { &mut *(lp.0 as *mut (Rc, Vec<Surveyed>)) };

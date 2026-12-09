@@ -20,6 +20,7 @@ impl Rc {
     }
 
     /// From a corner and a size (sizes that overflow are cut to the range of `i32`).
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn xywh(x: i32, y: i32, w: u32, h: u32) -> Rc {
         let end = |p: i32, n: u32| (p as i64 + n as i64).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
         Rc { l: x, t: y, r: end(x, w), b: end(y, h) }
