@@ -254,7 +254,13 @@ fn desc_view(p: &Palette, title: &str, desc: SharedString) -> AnyElement {
             });
             window.refresh();
         })
-        .child(text.flex_1().min_w_0().child(selectable(format!("desc-text-{title}"), &shown)))
+        // Issue 1519: keep collapsed descriptions non-selectable so clicking to expand never
+        // triggers accidental text highlight; once expanded, text remains selectable for copying.
+        .child(text.flex_1().min_w_0().child(if open {
+            selectable(format!("desc-text-{title}"), &shown)
+        } else {
+            div().child(shown).into_any_element()
+        }))
         .child(Icon::new(if open { L::ChevronUp } else { L::ChevronDown }).size(px(12.)).flex_shrink_0().text_color(p.text_secondary))
         .into_any_element()
 }
