@@ -141,6 +141,11 @@ fn undo_op(op: UndoOp, cx: &mut App) {
                 }
             }
             for (dir, items) in groups {
+                // Issue #1632: a folder-merge Move removes the now-empty source directory;
+                // recreate it if missing so Undo can move the merged files back.
+                if !dir.exists() {
+                    let _ = std::fs::create_dir_all(&dir);
+                }
                 crate::status_center::transfer_ex(cx, Transfer::Move, items, dir, false);
             }
         }
