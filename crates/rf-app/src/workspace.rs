@@ -3140,6 +3140,12 @@ impl Workspace {
                 .child(Icon::new(L::Layers).size(px(13.)).text_color(p.accent))
                 .child(div().min_w_0().truncate().child(name))
         });
+        // Maximized: the strip above the tabs is theirs (Settings > "Tabs reach the top of the screen"), so the pointer thrown to the top
+        // edge lands on a tab, as in browsers. When off, `tabs` stays at the tabs' own height so its `.occlude()` leaves the top strip
+        // free for TitleBar's WindowControlArea::Drag (#1529).
+        let reach_top = window.is_maximized() && cx.global::<crate::settings::Settings>().tabs_reach_top;
+        let row_h = f32::from(theme::titlebar_h());
+        let tabs_h = if reach_top { row_h } else if self.tab_lens { 32. } else { 30. };
         let mut tabs = h_flex()
             .id("tabs")
             // (a screen reader reads the strip as a tab list, its tabs as tabs, the active one selected)
@@ -3148,7 +3154,7 @@ impl Workspace {
             // content-sized, shrinks (and scrolls) only when there is not enough room
             .flex_shrink(1.)
             .min_w_0()
-            .h_full()
+            .h(px(tabs_h))
             .items_end()
             .gap_1()
             .pl_1()
@@ -3164,8 +3170,9 @@ impl Workspace {
         // Equal-width tabs that share the strip (like Files / WinUI TabView "Equal"): wide
         // while there are few, shrinking as more open, scrolling only below the minimum.
         // (pinned tabs are narrow and take their own width off the strip first)
+        const TAB_BAR_DRAG_RESERVE: f32 = 44.;
         let pinned_n = self.tabs.iter().filter(|t| t.pinned).count();
-        let strip = (self.viewport_w - 150. - TITLEBAR_LEAD - 40. - pinned_n as f32 * (TAB_PINNED_W + 4.)).max(120.);
+        let strip = (self.viewport_w - 150. - TAB_BAR_DRAG_RESERVE - TITLEBAR_LEAD - 40. - pinned_n as f32 * (TAB_PINNED_W + 4.)).max(120.);
         let n = (self.tabs.len() - pinned_n).max(1) as f32;
         let tab_w = ((strip - 4.) / n - 4.).clamp(TAB_MIN_W, TAB_MAX_W);
         // Settings > Appearance > "Tabs as wide as their names" (issue 119): each tab its measured name plus its icon and buttons, within
@@ -3182,10 +3189,6 @@ impl Workspace {
         let close_buttons = cx.global::<crate::settings::Settings>().tab_close_buttons;
         let mut tab_claimed = false;
         let windows_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
-        // Maximized: the strip above the tabs is theirs (Settings > "Tabs reach the top of the screen"), so the pointer thrown to the top
-        // edge lands on a tab, as in browsers. How high that strip is: the row's height less the tab and the 2 px under it.
-        let reach_top = window.is_maximized() && cx.global::<crate::settings::Settings>().tabs_reach_top;
-        let row_h = f32::from(theme::titlebar_h());
         // tabs of folders with the same name: each gets a folder above it that tells them apart (issue 243)
         let hints = tab_hints(&self.tabs.iter().map(|t| t.view().read(cx).location().path().map(Path::to_path_buf)).collect::<Vec<_>>());
         for (i, tab) in self.tabs.iter().enumerate() {
@@ -3564,9 +3567,9 @@ impl Workspace {
             .child(
                 h_flex()
                     .h_full()
-                    // explicit width: the component's title bar never shrinks its content, so
-                    // many tabs would push the window buttons off-screen (min/max/close ~140 px)
-                    .w(px((self.viewport_w - 150.).max(200.)))
+                    // explicit width: leave room for min/max/close (~150 px) plus a guaranteed drag handle (~44 px)
+                    // so a full tab bar never removes the ability to drag the window (#1529)
+                    .w(px((self.viewport_w - 150. - TAB_BAR_DRAG_RESERVE).max(200.)))
                     .min_w_0()
                     .overflow_hidden()
                     .items_end()
