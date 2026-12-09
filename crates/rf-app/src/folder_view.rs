@@ -8269,7 +8269,10 @@ impl FolderView {
         let places = self.places.read(cx);
         let pinned = places.pinned.clone();
         let drives = places.drives.clone();
-        let windows_file_explorer_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
+        let windows_file_explorer_theme = {
+            let s = cx.global::<crate::settings::Settings>();
+            s.windows_file_explorer_theme || s.sidebar_windows_icons
+        };
         let devices = places.devices.clone();
         let network = places.network.clone();
         let (hidden, cleared) = {
