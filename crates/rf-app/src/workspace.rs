@@ -5718,9 +5718,9 @@ impl Workspace {
             .track_scroll(&sidebar_scroll)
             // (the rail keeps no room for the scrollbar: on a strip 56 px wide those 20 px and the 8 on the right put the icons, the
             // drives' letters and the dividers off its middle, as in the Open / Save dialog, which starts on the rail)
-            .when(explorer_look && !rail, |d| d.pl(px(2.)).pr_2().py_2().scrollbar_width(px(SIDEBAR_BAR_ROOM)))
+            .when(explorer_look && !rail, |d| d.pl(px(10.)).pr_2().py_2().scrollbar_width(px(SIDEBAR_BAR_ROOM)))
             .when(explorer_look && rail, |d| d.px(px(2.)).py_2())
-            .when(!explorer_look, |d| d.px_2().py_1())
+            .when(!explorer_look, |d| d.pl(px(13.)).pr_2().py_1())
             .on_drag_move::<ExternalPaths>(cx.listener(|this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
                 if !this.sidebar_ext_drag {
                     this.sidebar_ext_drag = true;
