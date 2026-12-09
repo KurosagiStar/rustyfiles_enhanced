@@ -5897,16 +5897,20 @@ impl FolderView {
         if w < px(3.) && h < px(3.) {
             return None;
         }
-        // (cut at the list's edges: a box whose start has scrolled out of view was drawn on over the toolbar)
+        // (cut at the list's edges: a box whose start has scrolled out of view was drawn on over the toolbar;
+        // deferred so GPUI paints the selection quad above bitmap `img()` icons/thumbnails)
         Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .overflow_hidden()
-                .child(div().absolute().left(x0).top(y0).w(w).h(h).bg(p.selection).border_1().border_color(p.selection_border))
-                .into_any_element(),
+            deferred(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .overflow_hidden()
+                    .child(div().absolute().left(x0).top(y0).w(w).h(h).bg(p.selection).border_1().border_color(p.selection_border)),
+            )
+            .with_priority(1)
+            .into_any_element(),
         )
     }
 
