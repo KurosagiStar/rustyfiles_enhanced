@@ -1304,36 +1304,20 @@ impl MenuView {
             Item::Action { label, icon, hint, enabled, checked, side, .. } => {
                 let enabled = *enabled;
                 let side = side_col.then(|| side.as_ref().filter(|_| enabled).map(|s| side_button(level, ix, s, p, cx)));
-                let content = if self.liquid {
-                    // the tick is in the leading column and the icon keeps its place after it
-                    row_content(
-                        label.clone(),
-                        icon.clone(),
-                        hint.clone(),
-                        false,
-                        enabled,
-                        liquid::tick_slot(column, *checked),
-                        side,
-                        p,
-                        self.windows_icons,
-                        self.original_icons,
-                        cx,
-                    )
-                } else {
-                    row_content(
-                        label.clone(),
-                        if *checked { MenuIcon::Lucide(L::Check) } else { icon.clone() },
-                        hint.clone(),
-                        false,
-                        enabled,
-                        liquid::TickSlot::None,
-                        side,
-                        p,
-                        self.windows_icons,
-                        self.original_icons,
-                        cx,
-                    )
-                };
+                // Leading tick column + item's own icon + text (Windows 11 style)
+                let content = row_content(
+                    label.clone(),
+                    icon.clone(),
+                    hint.clone(),
+                    false,
+                    enabled,
+                    liquid::tick_slot(column, *checked),
+                    side,
+                    p,
+                    self.windows_icons,
+                    self.original_icons,
+                    cx,
+                );
                 div()
                     .id(("mr", level * 1000 + ix))
                     .h(px(m.row_h))
@@ -1581,7 +1565,7 @@ fn row_content(
         // the room the side buttons were there to save); no row has both
         .when(lead, |d| {
             let ticked = (tick == liquid::TickSlot::Tick)
-                .then(|| Icon::new(L::Check).size(px(14.)).text_color(if enabled { p.text } else { p.text_tertiary }).into_any_element());
+                .then(|| Icon::new(L::Check).size(px(14.)).text_color(if enabled { p.accent } else { p.text_tertiary }).into_any_element());
             d.child(div().w(px(liquid::TICK_COL)).ml(px(-6.)).flex_shrink_0().flex().items_center().justify_center().children(lead_side.flatten().or(ticked)))
         })
         .child(div().w(px(16.)).flex_shrink_0().flex().items_center().justify_center().child(icon_el))
@@ -1695,8 +1679,8 @@ impl MenuView {
         let handle = self.scroll_of(lv);
         let mut list =
             v_flex().id(("menu-list", lv)).relative().when(scroll, |d| d.max_h(px(list_max)).overflow_y_scroll().track_scroll(&handle));
-        // the leading tick column: only in the liquid look, only when some row of this level is ticked
-        let column = liquid::has_tick_column(self.liquid, items.iter().any(|i| matches!(i, Item::Action { checked: true, .. })));
+        // Leading tick column whenever any row in this menu level is checked (Windows 11: [✓] [icon] [text])
+        let column = items.iter().any(|i| matches!(i, Item::Action { checked: true, .. }));
         // the leading side column: when some row of this level has a side button
         let side_col = items.iter().any(|i| matches!(i, Item::Action { side: Some(_), enabled: true, .. }));
         if self.liquid {
