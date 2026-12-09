@@ -5935,6 +5935,25 @@ impl Workspace {
         let net_apart = shown("network") && cx.global::<crate::settings::Settings>().sidebar_network_drives_apart;
         let is_net = |d: &rf_win::drives::Drive| net_apart && d.kind == rf_win::drives::DriveKind::Network;
         if drives.iter().any(|d| !is_net(d)) || !drive_places.is_empty() {
+            let this_pc_loc = Location::Shell {
+                parsing: "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}".into(),
+                name: t!("Bu bilgisayar").into(),
+            };
+            let this_pc_active = cur == this_pc_loc;
+            col = col.child(self.sidebar_item_with_shell_icon(
+                "sb-this-pc".into(),
+                L::Monitor,
+                p.accent,
+                t!("Bu bilgisayar").into(),
+                this_pc_loc,
+                this_pc_active,
+                false,
+                None,
+                p,
+                cx,
+                &[],
+                Some("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
+            ));
             col = col.child(self.sidebar_fold(header(t!("Sürücüler")), t!("Sürücüler"), "drives", drives_folded, rail, p, cx));
         }
         // (a folded section's rows are not made at all; the network drives listed under Network go with that section, not this one)
