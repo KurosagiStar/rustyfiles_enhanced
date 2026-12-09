@@ -4999,10 +4999,7 @@ impl Workspace {
                     .when(!in_folder, |d| d.text_color(p.text_tertiary))
                     .child(div().flex().when(accent_icons, |d| d.text_color(p.accent)).child(toolbar_icon(L::ListFilter)))
                         .into_any_element()}),
-                        "sort" => (!windows_theme && on("sort")).then(|| drop("cb-sort", L::ArrowUpDown, None, "Sırala ve gruplandır", in_folder, look("sort"), cx, |_, _| crate::ctx_menu::BarMenu::Sort).into_any_element()),
-                        "view" => (!windows_theme && on("view")).then(|| {
-                            drop("cb-view", L::LayoutGrid, None, "Görünüm", true, look("view"), cx, move |this, _| crate::ctx_menu::BarMenu::View { dual: this.tabs[this.active].right.is_some(), shelf: this.shelf_open }).into_any_element()
-                        }),
+                        "sort" | "view" => None,
                         // (the line before it stays with it, wherever it stands)
                         "preview" => on("preview").then(|| h_flex().items_center().child(sep()).child({
                 div()

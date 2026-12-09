@@ -31,8 +31,8 @@ pub const DEFAULT_EXPLORER: [&str; 30] = [
     "redo", "selectall", "selectnone", "invertsel", "selectsame", "compress", "extract", SEP, "sort", "view", "more", "props",
 ];
 
-fn default_of(explorer: bool) -> &'static [&'static str] {
-    if explorer { &DEFAULT_EXPLORER } else { &DEFAULT }
+fn default_of(_explorer: bool) -> &'static [&'static str] {
+    &DEFAULT_EXPLORER
 }
 
 /// The left group's order for this look: the saved names that the look has (each button once, lines as saved), then the buttons the
