@@ -25,7 +25,6 @@ anyhow.workspace = true
 thiserror.workspace = true
 log.workspace = true
 parking_lot.workspace = true
-smallvec.workspace = true
 crossbeam-channel.workspace = true
 windows.workspace = true
 windows-core.workspace = true
@@ -43,6 +42,10 @@ crc32fast.workspace = true
 # the compound files of the jump lists (jumplists/), read from bytes held in memory; the crate's writer is used by tests only
 cfb = "0.14"
 
+[features]
+test-support = []
+
 [dev-dependencies]
 # the glass_shot example reads and writes pictures
 png = "0.18"
+rf-win = { path = ".", features = ["test-support"] }

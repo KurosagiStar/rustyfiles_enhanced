@@ -20,6 +20,7 @@
 //! What it never does: register a hotkey, send any key other than the mask, log or store or forward a key, or swallow a Windows key,
 //! Alt or a modifier. The tests below scan the sources for the first four, each as its own test.
 
+#[cfg(any(test, feature = "test-support"))]
 pub mod fakes;
 pub mod layer;
 pub mod machine;
