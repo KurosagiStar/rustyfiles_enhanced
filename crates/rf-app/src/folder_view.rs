@@ -2193,6 +2193,12 @@ impl FolderView {
             cx.notify();
         }
         let Some(path) = self.location().path().filter(|p| !rf_win::ftp::is_ftp(p)) else { return };
+        // Issue #1756: search results span subfolders and are not updated by the folder watcher;
+        // refresh them automatically whenever a file operation touches anything under the search root.
+        if self.is_search() && (touched.changed(path).is_some() || touched.inside(path)) {
+            self.refresh(cx);
+            return;
+        }
         let Some(remote) = touched.changed(path) else { return };
         if !remote && self._watch.is_some() {
             return;
