@@ -6760,6 +6760,11 @@ impl FolderView {
             self.open_shortcut(path, cx);
         } else if self.picking {
             cx.emit(FolderEvent::Picked(vec![path]));
+        } else if rf_win::isomount::mounts_on_open(&path)
+            && rf_win::openrules::default_for(&path, &rf_win::openrules::rules(), |_| false).is_none()
+        {
+            // Issue 1649: mount ISO images as virtual drives instead of browsing/extracting single .exe files to %TEMP%.
+            self.mount_and_open_iso(path, cx);
         } else if is_lnk(&path) {
             self.open_shortcut(path, cx);
         } else {
@@ -6780,6 +6785,29 @@ impl FolderView {
                 Some(dir) => this.navigate(Location::Path(dir), cx),
                 None if this.picking => cx.emit(FolderEvent::Picked(vec![path])),
                 None => open_in_background(path, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Mounts an `.iso` file in Windows and navigates to the mounted drive root when one is assigned (#1649).
+    fn mount_and_open_iso(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let iso = path.clone();
+            let res = cx.background_executor().spawn(async move { rf_win::isomount::mount(&iso) }).await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(Some(drive)) => {
+                    if cx.global::<crate::settings::Settings>().open_folders_in_new_tab {
+                        cx.emit(FolderEvent::OpenInNewTab(Location::Path(drive)));
+                    } else {
+                        this.navigate(Location::Path(drive), cx);
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    log::warn!("mount {}: {e:#}", path.display());
+                    open_in_background(path, cx);
+                }
             });
         })
         .detach();

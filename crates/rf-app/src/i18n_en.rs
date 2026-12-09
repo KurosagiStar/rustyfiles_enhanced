@@ -549,6 +549,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Güncelle", "Update"),
     ("Kur", "Install"),
     ("Bağla", "Mount"),
+    ("Arşiv olarak aç", "Browse as archive"),
     ("Onar", "Repair"),
     ("Programı kaldır", "Uninstall"),
     ("Kaldırılamadı (program açık olabilir)", "Could not be removed (the program may be running)"),
