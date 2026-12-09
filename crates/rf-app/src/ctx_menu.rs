@@ -580,16 +580,32 @@ impl FolderView {
                         });
                     }));
                 }
-            } else if rf_win::fileactions::is_disk_image(&p) && !in_archive && rf_win::fileactions::has_verb(&p, "mount") {
-                // a disk image: Windows' own Mount, which was only under "Show more options" (issue 310)
-                v.push(Item::action(t!("Bağla"), icon(L::Disc3), move |_, _| {
-                    let p = p.clone();
-                    rf_win::sta::run(move |owner| {
-                        if let Err(e) = rf_win::ctxmenu::invoke_verb(owner, &ShellTarget::One(p), "mount", cursor()) {
-                            log::warn!("mount: {e:#}");
-                        }
-                    });
-                }));
+            } else if rf_win::fileactions::is_disk_image(&p)
+                && !in_archive
+                && (p.extension().is_some_and(|e| e.eq_ignore_ascii_case("iso")) || rf_win::fileactions::has_verb(&p, "mount"))
+            {
+                // a disk image: Windows' own Mount, which was only under "Show more options" (issue 310, #1649)
+                let iso_browse = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("iso"));
+                let p_mount = p.clone();
+                v.push(Item::action(t!("Bağla"), icon(L::Disc3), act(me, move |v, _, cx| {
+                    let p = p_mount.clone();
+                    cx.spawn(async move |this, cx| {
+                        let iso = p.clone();
+                        let res = cx.background_executor().spawn(async move { rf_win::isomount::mount(&iso) }).await;
+                        let _ = this.update(cx, |v, cx| match res {
+                            Ok(Some(drive)) => v.navigate(Location::Path(drive), cx),
+                            Ok(None) => {}
+                            Err(e) => log::warn!("mount {}: {e:#}", p.display()),
+                        });
+                    })
+                    .detach();
+                    let _ = v;
+                })));
+                if iso_browse {
+                    v.push(Item::action(t!("Arşiv olarak aç"), icon(L::FileArchive), act(me, move |v, _, cx| {
+                        v.navigate(Location::Path(p.clone()), cx);
+                    })));
+                }
             } else if rf_win::fileactions::is_runnable(&p) && !in_archive {
                 let run = move |_: &mut Window, _: &mut App| {
                     let p = p.clone();

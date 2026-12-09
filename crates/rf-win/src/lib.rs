@@ -58,6 +58,7 @@ pub mod glass;
 pub mod hotkey;
 pub mod hash;
 pub mod indexer;
+pub mod isomount;
 pub mod inputlang;
 pub mod known;
 pub mod libraries;
