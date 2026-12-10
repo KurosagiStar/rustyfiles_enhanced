@@ -22,7 +22,7 @@ use rf_win::watch::DirWatch;
 
 use super::*;
 
-/// Height of one tree row. Fixed, so that the rows on the screen can be worked out from the scroll position.
+/// The usual tree row height; extra compact rows are 22 px.
 const ROW_H: f32 = 30.;
 /// Pixels of indent per level: every level, however deep.
 const INDENT: f32 = 16.;
@@ -172,6 +172,8 @@ pub struct SidebarTree {
     tree_top: Rc<Cell<f32>>,
     /// The tree's width (measured with `tree_top`).
     tree_w: Rc<Cell<f32>>,
+    /// Shared by drawing, virtualisation, keyboard menus and scrolling.
+    row_h: f32,
     /// How far the tree is moved to the left for a deep row (see `sideways_goal`).
     slide: Slide,
     /// What the tree was last moved for: the open folder's row and the keyboard's row (node and depth), and the width it had.
@@ -336,6 +338,7 @@ impl SidebarTree {
             focus: cx.focus_handle(),
             tree_top: Rc::new(Cell::new(0.)),
             tree_w: Rc::new(Cell::new(0.)),
+            row_h: ROW_H,
             slide: Slide::REST,
             slid_marked: None,
             slid_cursor: None,
@@ -770,8 +773,8 @@ impl SidebarTree {
     /// Where a menu for a row opens when it comes from the keyboard: under the row, kept inside the sidebar's visible part.
     fn row_anchor(&self, row: usize) -> Point<Pixels> {
         let b = self.scroll.bounds();
-        let top = f32::from(b.origin.y) + f32::from(self.scroll.offset().y) + self.tree_top.get() + row as f32 * ROW_H;
-        let y = (top + ROW_H).clamp(f32::from(b.origin.y) + ROW_H, f32::from(b.origin.y + b.size.height).max(f32::from(b.origin.y) + ROW_H));
+        let top = f32::from(b.origin.y) + f32::from(self.scroll.offset().y) + self.tree_top.get() + row as f32 * self.row_h;
+        let y = (top + self.row_h).clamp(f32::from(b.origin.y) + self.row_h, f32::from(b.origin.y + b.size.height).max(f32::from(b.origin.y) + self.row_h));
         point(b.origin.x + px(40.), px(y))
     }
 
@@ -784,8 +787,8 @@ impl SidebarTree {
             return; // the scroll area has not been measured yet: keep the goal
         }
         let cur = -f32::from(self.scroll.offset().y);
-        let row_top = self.tree_top.get() + goal.row as f32 * ROW_H;
-        let want = scroll_goal(cur, view_h, row_top, ROW_H, goal.centre);
+        let row_top = self.tree_top.get() + goal.row as f32 * self.row_h;
+        let want = scroll_goal(cur, view_h, row_top, self.row_h, goal.centre);
         if (want - cur).abs() > 0.5 {
             self.scroll.set_offset(point(self.scroll.offset().x, px(-want)));
         }
@@ -823,7 +826,7 @@ impl SidebarTree {
             let text = if info.not_found { t!("Klasör bulunamadı").to_string() } else { format!("{}: {}", t!("Açılamadı"), info.error.unwrap_or_default()) };
             return h_flex()
                 .id(("tree-err", id as usize))
-                .h(px(ROW_H))
+                .h(px(self.row_h))
                 .w_full()
                 .pl(px((lead + 16. + 4.).max(0.)))
                 .pr_2()
@@ -910,6 +913,7 @@ impl SidebarTree {
             .then(|| info.path.to_str().and_then(|s| s.chars().next()).filter(|c| c.is_ascii_alphabetic()))
             .flatten();
         let eject_hover = p.pressed;
+        let row_h = self.row_h;
         h_flex()
             .id(("tree-row", id as usize))
             // (a folder the screen reader reads by its name, its level and whether its branch is open)
@@ -918,7 +922,7 @@ impl SidebarTree {
             .aria_level(usize::from(row.depth) + 1)
             .aria_selected(selected)
             .when(can_expand, |d| d.aria_expanded(expanded))
-            .h(px(ROW_H))
+            .h(px(self.row_h))
             .w_full()
             .pl(px(pad))
             .pr_2()
@@ -932,7 +936,7 @@ impl SidebarTree {
             .when_some(lens, |d, (key, hwnd)| {
                 // (while the row moves with a scroll the scene paints the pill itself: the engine's lens would trail the row)
                 let moving = crate::glass::lens_phase(hwnd, crate::glass::SLOT_SIDEBAR) != crate::glass::LensPhase::Rest;
-                d.when(moving, |d| d.child(crate::glass::lens_stand_in(p.dark, ROW_H))).child(crate::glass::lens_probe(crate::glass::SLOT_SIDEBAR, key))
+                d.when(moving, |d| d.child(crate::glass::lens_stand_in(p.dark, row_h))).child(crate::glass::lens_probe(crate::glass::SLOT_SIDEBAR, key))
             })
             .when(covers, |d| d.bg(p.hover))
             .when(cursor && !selected, |d| d.bg(p.pressed))
@@ -942,7 +946,7 @@ impl SidebarTree {
                 div()
                     .id(("tree-chev", id as usize))
                     .w(px(16.))
-                    .h(px(ROW_H))
+                    .h(px(self.row_h))
                     .flex_shrink_0()
                     .when(cut < 0., |d| d.ml(px(cut)))
                     .flex()
@@ -1059,6 +1063,7 @@ impl SidebarTree {
 impl Render for SidebarTree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
+        self.row_h = if cx.global::<crate::settings::Settings>().sidebar_extra_compact { 22. } else { ROW_H };
         let now = self.now();
         if let Some(row) = self.model.take_scroll_target() {
             // The sidebar is never scrolled under the pointer: a click on a pinned folder, a drive or a tag is a navigation too, and
@@ -1075,7 +1080,7 @@ impl Render for SidebarTree {
         // where the scroll area is now tells which rows are in view.
         let view_h = f32::from(self.scroll.bounds().size.height);
         let into_tree = -f32::from(self.scroll.offset().y) - self.tree_top.get();
-        let (first, last) = visible_range(n, into_tree, view_h, ROW_H, OVERSCAN, FIRST_FRAME_ROWS);
+        let (first, last) = visible_range(n, into_tree, view_h, self.row_h, OVERSCAN, FIRST_FRAME_ROWS);
         let in_view = self.model.marked_row().is_none_or(|(row, _)| (first..last).contains(&row));
         if in_view != self.selected_in_view {
             // (the window decides who has the lens when it builds the sidebar: it is asked again)
@@ -1120,7 +1125,7 @@ impl Render for SidebarTree {
             .aria_label(t!("Klasörler"))
             .relative()
             .w_full()
-            .h(px(n as f32 * ROW_H))
+            .h(px(n as f32 * self.row_h))
             .track_focus(&self.focus)
             .key_context(crate::actions::TREE_CTX)
             // (Tab: the keyboard goes to the file list. As an action, see `actions::TREE_CTX`.)
@@ -1142,7 +1147,7 @@ impl Render for SidebarTree {
                 }
             }))
             .child(probe)
-            .child(v_flex().absolute().top(px(first as f32 * ROW_H)).left_0().w_full().children(rows))
+            .child(v_flex().absolute().top(px(first as f32 * self.row_h)).left_0().w_full().children(rows))
     }
 }
 

@@ -1002,12 +1002,16 @@ impl FolderView {
         items.push(Item::action(t!("Tüm sütunları sığdır"), MenuIcon::Lucide(L::MoveHorizontal), move |window, cx| {
             let _ = fit.update(cx, |v, cx| v.fit_all_cols(window, cx));
         }));
-        // (opened after the menu has closed, so the chooser takes the focus the menu gives back)
-        let chooser_for = me.clone();
-        items.push(Item::action(t!("Diğer sütunlar…"), MenuIcon::Lucide(L::Columns3), move |window, cx| {
-            let me = chooser_for.clone();
-            window.defer(cx, move |window, cx| crate::prop_chooser::open_for(Some(me), window, cx))
-        }));
+        // (property columns belong to local disk folders only; offering the chooser on a phone or other virtual folder saved
+        // columns that never show, issue 1084)
+        if self.props_local() {
+            // (opened after the menu has closed, so the chooser takes the focus the menu gives back)
+            let chooser_for = me.clone();
+            items.push(Item::action(t!("Diğer sütunlar…"), MenuIcon::Lucide(L::Columns3), move |window, cx| {
+                let me = chooser_for.clone();
+                window.defer(cx, move |window, cx| crate::prop_chooser::open_for(Some(me), window, cx))
+            }));
+        }
         fluent_menu::show(Menu { quick: Vec::new(), items }, pos, window, cx);
     }
 

@@ -28,6 +28,7 @@ pub fn open_for(target: Option<WeakEntity<crate::folder_view::FolderView>>, wind
     if is_open(window, cx) {
         return;
     }
+    crate::hover_tip::dismiss(cx);
     let restore = window.focused(cx);
     let view = cx.new(|cx| ChooserView::new(target, window, cx));
     view.read(cx).input.clone().update(cx, |s, cx| s.focus(window, cx));

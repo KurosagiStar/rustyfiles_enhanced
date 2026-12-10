@@ -119,7 +119,11 @@ fn copy_only_at(sources: &[PathBuf], now: Instant) -> bool {
 }
 
 fn drag_out_allowing(owner: HWND, ui_thread: u32, items: &[PathBuf], allowed: DROPEFFECT) -> anyhow::Result<DROPEFFECT> {
-    let data = data_object(items)?;
+    drag_data(owner, ui_thread, data_object(items)?, allowed)
+}
+
+/// The drag loop of [`drag_out`] for a data object made elsewhere (the Recycle Bin's own, `recycle::drag_out`).
+pub(crate) fn drag_data(owner: HWND, ui_thread: u32, data: IDataObject, allowed: DROPEFFECT) -> anyhow::Result<DROPEFFECT> {
     let waited = asked_ms_ago();
     unsafe {
         // The button may already be up (very short drags) — don't start a drag then.

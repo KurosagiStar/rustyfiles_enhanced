@@ -73,6 +73,7 @@ mod lens;
 mod luma;
 mod rest;
 mod retry;
+mod reveal;
 mod spring;
 #[cfg(test)]
 mod lens_tests;
@@ -95,6 +96,8 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowDisplayAffinity, GetWindowThreadProcessId, IsWindow, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
 };
+
+pub use reveal::{RevealGuard, reveal_for_capture};
 
 /// What a window's glass is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -359,6 +362,10 @@ pub(crate) enum Cmd {
     /// A popup menu opened somewhere (the watch thread's event): the windows of other processes are looked at now and not at the
     /// scan's next turn, so that the menu is out of the capture before it has stood in the glass for long.
     ScanNow,
+    /// Cross-process snip reveal started: pause drawing on the command channel and lift `WDA_EXCLUDEFROMCAPTURE` during `BitBlt`.
+    RevealStart,
+    /// Cross-process snip reveal ended: restore `WDA_EXCLUDEFROMCAPTURE`, flush DWM, and resume capture.
+    RevealEnd,
 }
 
 impl Cmd {
@@ -376,6 +383,8 @@ impl Cmd {
             Cmd::Freezable { .. } => "freezable",
             Cmd::CareChanged => "care",
             Cmd::ScanNow => "scan",
+            Cmd::RevealStart => "reveal_start",
+            Cmd::RevealEnd => "reveal_end",
         }
     }
 }
@@ -397,6 +406,16 @@ static ENGINE: Mutex<Option<Sender<Cmd>>> = Mutex::new(None);
 static LENSES_SENT: Mutex<BTreeMap<(isize, u8), LensSpec>> = Mutex::new(BTreeMap::new());
 /// The look of the glass, one value for the whole process: the engine reads it at every draw, so a window attached later has it too.
 static LOOK: Mutex<LookParams> = Mutex::new(LookParams::DEFAULT);
+/// True while `CaptureMode::Affinity` has temporarily lifted `WDA_EXCLUDEFROMCAPTURE` for Rustyfiles's own snip capture.
+static REVEALING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn is_revealing() -> bool {
+    REVEALING.load(Ordering::Acquire)
+}
+
+pub(crate) fn set_revealing(on: bool) {
+    REVEALING.store(on, Ordering::Release);
+}
 /// The setting "freeze the glass while not in front" (see [`set_freeze_when_behind`]).
 static FREEZE_BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Other windows of ours (menus, flyouts, the Properties window, the preview pane's host) that asked to stay out of the screen capture.
@@ -649,7 +668,7 @@ pub fn attach_with(hwnd: isize, opts: GlassOptions) -> bool {
             return true;
         }
     }
-    let affinity = capture_mode() == CaptureMode::Affinity;
+    let affinity = capture_mode() == CaptureMode::Affinity && !is_revealing();
     if affinity && let Err(e) = set_affinity(hwnd, true) {
         return fail_now(format!("the window cannot be excluded from screen capture: {e}"));
     }
@@ -858,7 +877,7 @@ pub fn exclude_from_capture(hwnd: isize, on: bool) {
         // not chosen yet: the engine reads the registry when it chooses
         CaptureMode::Off => {}
         CaptureMode::Affinity => {
-            if let Err(e) = set_affinity(hwnd, on) {
+            if (!on || !is_revealing()) && let Err(e) = set_affinity(hwnd, on) {
                 log::debug!("glass: display affinity of {hwnd:#x} not changed: {e}");
             }
         }

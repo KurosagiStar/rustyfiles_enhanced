@@ -17,6 +17,7 @@
 //! | `cover` | cover mode (F4): turns a window into one of the desktop's per-monitor cover windows and keeps it directly above Explorer's desktop (writes nothing of Explorer's; moves only our own windows) | styles, a fake-free read of the z-order; the rules are in `rf_core::desktop::cover` |
 //! | `bare` | the cover windows when Explorer's desktop leaves and comes back: placed again at once (moves only our own windows) | a fake z-order |
 //! | `showdesktop` | Show Desktop / Minimize All carried out over a trait | a fake desktop |
+//! | `wallhost` | opt-in shell-mode `Progman` / `WorkerW` host for live wallpaper apps (no `SetShellWindow`, off by default) | build layout, z-order and guard rules |
 //!
 //! Every shell call that is not a plain file call goes through [`crate::sta::call`] (workers that call the shell themselves hang it:
 //! see the comment there). Every function may block; none belongs on the UI thread.
@@ -34,6 +35,7 @@ pub mod render;
 pub mod showdesktop;
 pub mod themewall;
 pub mod wallcache;
+pub mod wallhost;
 pub mod wallpaper;
 pub mod wallwatch;
 
@@ -107,6 +109,17 @@ impl Gate {
     }
 
     pub fn call<R: Send + 'static>(&'static self, limit: std::time::Duration, f: impl FnOnce() -> R + Send + 'static) -> Result<R, GateError> {
+        self.call_on(limit, f, |limit, job| crate::sta::call(limit, job))
+    }
+
+    /// [`Gate::call`] with the thread that runs the job given: the tests give one of their own, since the shell thread is shared by
+    /// every test of the crate and, in a full run, is busy with their work for seconds at a time.
+    fn call_on<R: Send + 'static>(
+        &'static self,
+        limit: std::time::Duration,
+        f: impl FnOnce() -> R + Send + 'static,
+        run: impl FnOnce(std::time::Duration, Box<dyn FnOnce() -> R + Send>) -> Option<R>,
+    ) -> Result<R, GateError> {
         use std::sync::atomic::Ordering;
         if self.0.swap(true, Ordering::AcqRel) {
             return Err(GateError::Busy);
@@ -118,10 +131,10 @@ impl Gate {
             }
         }
         let guard = Open(self);
-        match crate::sta::call(limit, move || {
+        match run(limit, Box::new(move || {
             let _open = guard; // opened when the job ends, however it ends
             f()
-        }) {
+        })) {
             Some(r) => Ok(r),
             None => Err(GateError::TimedOut),
         }
@@ -194,6 +207,15 @@ mod tests {
         drop(co);
     }
 
+    /// A thread of the test's own in place of the shell thread: it runs a job and is waited for at most `limit`, as `sta::call` does.
+    fn own_thread<R: Send + 'static>(limit: Duration, job: Box<dyn FnOnce() -> R + Send>) -> Option<R> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+        });
+        rx.recv_timeout(limit).ok()
+    }
+
     #[test]
     fn the_gate_lets_one_job_in_and_turns_the_others_away_without_queueing_them() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -201,21 +223,21 @@ mod tests {
         static RAN: AtomicUsize = AtomicUsize::new(0);
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         // the first call gets stuck (like a CoCreateInstance that never returns) and the caller gives up
-        let first = GATE.call(Duration::from_millis(100), move || {
+        let first = GATE.call_on(Duration::from_millis(100), move || {
             RAN.fetch_add(1, Ordering::SeqCst);
             let _ = release_rx.recv_timeout(Duration::from_secs(10));
-        });
+        }, own_thread);
         assert_eq!(first, Err(GateError::TimedOut));
         // while it is stuck, others are turned away at once and never reach the shell thread
         let t = Instant::now();
-        let second = GATE.call(Duration::from_secs(5), || RAN.fetch_add(1, Ordering::SeqCst));
+        let second = GATE.call_on(Duration::from_secs(5), || RAN.fetch_add(1, Ordering::SeqCst), own_thread);
         assert_eq!(second, Err(GateError::Busy));
         assert!(t.elapsed() < Duration::from_millis(500));
         // the stuck job ends: the gate opens and the next call is answered
         release_tx.send(()).unwrap();
         let mut answer = Err(GateError::Busy);
         for _ in 0..100 {
-            answer = GATE.call(Duration::from_secs(5), || 7);
+            answer = GATE.call_on(Duration::from_secs(5), || 7, own_thread);
             if answer != Err(GateError::Busy) {
                 break;
             }

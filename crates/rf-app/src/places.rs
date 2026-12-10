@@ -869,7 +869,7 @@ mod steady_device_tests {
     use rf_win::shellfolder::ShellChild;
 
     fn dev(name: &str) -> ShellChild {
-        ShellChild { name: name.into(), parsing: format!("::{{x}}\\{name}"), is_folder: true, fs_path: None, size: None, modified_ms: None }
+        ShellChild { name: name.into(), parsing: format!("::{{x}}\\{name}"), is_folder: true, fs_path: None, size: None, modified_ms: None, created_ms: None }
     }
 
     #[test]

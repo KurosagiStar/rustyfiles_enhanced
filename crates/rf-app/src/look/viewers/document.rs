@@ -5,6 +5,7 @@
 //!
 //! The file is read on a background thread; "Opening…" shows until it is ready.
 
+use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::*;
 
 use crate::look::viewer::{Prepared, Probe, Viewer};
@@ -19,21 +20,19 @@ pub struct DocumentViewer {
 struct DocView {
     /// None while the file is being read.
     doc: Option<Result<Doc, String>>,
+    /// The document as rendered text, once it is read (kept so that Ctrl+A can select all of it).
+    text: Option<Entity<TextViewState>>,
 }
 
 impl Render for DocView {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui_kit::component::text::TextView;
         let p = crate::theme::Palette::for_window(window);
         let page = div().id("dl-doc-scroll").size_full().overflow_y_scroll().bg(p.content_bg).text_color(p.text).px_8().py_6();
-        match &self.doc {
-            None => div().size_full().p_6().text_sm().text_color(p.text_secondary).child(t!("Açılıyor…")).into_any_element(),
-            Some(Err(e)) => div().size_full().p_4().text_color(p.danger).child(crate::i18n::td(e)).into_any_element(),
-            Some(Ok(Doc::Markdown(md))) => page.child(TextView::markdown("dl-doc", SharedString::from(md.clone()))).into_any_element(),
-            // (as Markdown: the toolkit's HTML parser closes the app on many pages, see `html_page_as_text`, issue 802)
-            Some(Ok(Doc::Html(html))) => {
-                page.child(TextView::markdown("dl-doc", SharedString::from(super::markdown::html_page_as_text(html)))).into_any_element()
-            }
+        match (&self.doc, &self.text) {
+            (Some(Err(e)), _) => div().size_full().p_4().text_color(p.danger).child(crate::i18n::td(e)).into_any_element(),
+            // (a document comes as Markdown: its right-to-left paragraphs are drawn by `rtl_markdown`, as a Markdown file's)
+            (_, Some(text)) => page.child(TextView::new(text).selectable(true).markdown_extensions(super::rtl_markdown::extensions())).into_any_element(),
+            _ => div().size_full().p_6().text_sm().text_color(p.text_secondary).child(t!("Açılıyor…")).into_any_element(),
         }
     }
 }
@@ -64,13 +63,20 @@ impl Viewer for DocumentViewer {
                 cx.spawn(async move |this, cx| {
                     let doc = task.await;
                     let _ = this.update(cx, |v: &mut DocView, cx| {
+                        let md = match &doc {
+                            Ok(Doc::Markdown(md)) => Some(md.clone()),
+                            // (as Markdown: the toolkit's HTML parser closes the app on many pages, see `html_page_as_text`, issue 802)
+                            Ok(Doc::Html(html)) => Some(super::markdown::html_page_as_text(html)),
+                            Err(_) => None,
+                        };
+                        v.text = md.map(|md| cx.new(|cx| TextViewState::markdown(&md, cx)));
                         v.doc = Some(doc);
                         cx.notify();
                     });
                 })
                 .detach();
             }
-            DocView { doc: None }
+            DocView { doc: None, text: None }
         }));
         Prepared::new((900.0, 760.0), super::file_name(&f.path))
     }
@@ -79,6 +85,10 @@ impl Viewer for DocumentViewer {
             Some(v) => v.clone().into_any_element(),
             None => div().into_any_element(),
         }
+    }
+    fn on_key(&mut self, key: &str, mods: &Modifiers, _window: &mut Window, cx: &mut App) -> bool {
+        let text = self.view.as_ref().and_then(|v| v.read(cx).text.clone());
+        super::markdown::select_all_key(text.as_ref(), key, mods, cx)
     }
     fn cleanup(&mut self) {
         self.view = None;

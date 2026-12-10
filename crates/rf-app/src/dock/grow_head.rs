@@ -105,7 +105,7 @@ pub fn weather_alpha(u: f32) -> f32 {
 }
 
 /// The layout of the glass `grown` that has grown out of `island` for a panel whose own rectangle is `panel` (all device px, screen
-/// coordinates). `unit` is device px per dock unit (`host::dock_unit`), `scale` the monitor's.
+/// coordinates). `unit` is device px per side-island dock unit (`host::side_unit`), `scale` the monitor's.
 pub fn layout(island: Rect, panel: Rect, grown: Rect, unit: f32, scale: f32, pins_room: f32) -> Layout {
     let s = if scale > 0.0 { scale } else { 1.0 };
     let k = unit / s;

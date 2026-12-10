@@ -64,8 +64,9 @@ fn main() {
     // a tip over the first cell
     if !lay.visible.is_empty() {
         let c = ts::cell_rect(glass, scale, 0);
-        let text = tip::clean("Posta - 3 yeni ileti");
-        let r = tip::rect((c.left + c.right) / 2, c.top, c.bottom, tip::size(&text), scale, work);
-        println!("-- a tip of {} characters over cell 0: {:?} logical px, on the screen {r:?}", text.chars().count(), tip::size(&text));
+        // (the dock measures the text in the tip's font; this probe has no font, so it takes a one-line text of 120 px)
+        let size = tip::size(120.0, 1);
+        let r = tip::rect((c.left + c.right) / 2, c.top, c.bottom, size, scale, work);
+        println!("-- a one-line tip of 120 px over cell 0: {size:?} logical px, on the screen {r:?}");
     }
 }

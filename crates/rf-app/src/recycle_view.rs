@@ -43,6 +43,21 @@ struct ResizeColumn {
     name_width: f32,
 }
 
+/// The state the command bar over the page is drawn from, read off the page in one go.
+pub(crate) struct BinBar {
+    /// A shown row is selected (the same rule the commands act by).
+    pub has_sel: bool,
+    pub busy: bool,
+    /// The bin listed nothing.
+    pub empty: bool,
+    /// All the items the bin listed, and the rows the search lets through.
+    pub count: usize,
+    pub shown: usize,
+    pub total: u64,
+    /// What the last command did, and whether it is a problem.
+    pub status: Option<(String, bool)>,
+}
+
 struct ResizeGhost;
 
 impl Render for ResizeGhost {
@@ -77,6 +92,9 @@ pub struct RecycleView {
     /// A plain press on a row, while the button is held: the place in `order` it was on. Moving over other rows selects the run
     /// between (`rf_core::recycle_bin::sweep_selection`).
     sweep: Option<usize>,
+    /// A plain press on a row that was already selected, while the button is held: that row and where the press was. Moving the
+    /// pointer a few pixels drags the selection out of the bin (issue 1817); let go without that, the row alone is selected.
+    drag_from: Option<(usize, Point<Pixels>)>,
     /// A selection box drawn from the list's empty space (issue 200), while the button is held.
     band: Option<Band>,
     /// A row took the press now being handled (the list under it does not start a box then).
@@ -139,6 +157,7 @@ impl RecycleView {
             selected: HashSet::new(),
             anchor: None,
             sweep: None,
+            drag_from: None,
             band: None,
             row_hit: false,
             scroll: UniformListScrollHandle::new(),
@@ -195,6 +214,39 @@ impl RecycleView {
         self.selected.retain(|i| shown.contains(i));
     }
 
+    /// The search box over the list, made at the first ask (it needs the window): by the page, or by the command bar over it, which is
+    /// drawn before the page.
+    pub(crate) fn search_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        match &self.search {
+            Some(s) => s.clone(),
+            None => {
+                let s = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Kutuda ara")));
+                self._search_sub = Some(cx.subscribe(&s, |this, _, ev: &InputEvent, cx| {
+                    if let InputEvent::Change = ev {
+                        this.rearrange(cx);
+                        cx.notify();
+                    }
+                }));
+                self.search = Some(s.clone());
+                s
+            }
+        }
+    }
+
+    /// What the command bar over the page shows: while that bar is up the page keeps no header of its own (the bar carries the page's
+    /// commands, its search box, its count and the last command's answer).
+    pub(crate) fn bar(&self) -> BinBar {
+        BinBar {
+            has_sel: !rf_core::recycle_bin::command_targets(&self.order, &self.selected).is_empty(),
+            busy: self.busy,
+            empty: self.items.is_empty(),
+            count: self.items.len(),
+            shown: self.order.len(),
+            total: self.items.iter().map(|i| i.size).sum(),
+            status: self.status.clone(),
+        }
+    }
+
     /// A click on a column's header: sorts by it; again for the other direction (dates and
     /// sizes start with the newest / biggest).
     fn sort_by(&mut self, col: Col, cx: &mut Context<Self>) {
@@ -219,13 +271,48 @@ impl RecycleView {
         cx.notify();
     }
 
-    fn restore_selected(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn restore_selected(&mut self, cx: &mut Context<Self>) {
         // (only rows that are shown: the same rule as the deletion's)
         let items: Vec<RecycleItem> = rf_core::recycle_bin::command_targets(&self.order, &self.selected).into_iter().filter_map(|i| self.items.get(i).cloned()).collect();
         if !items.is_empty() {
             self.status = None;
             self.run(cx, move || rf_win::recycle::restore(&items));
         }
+    }
+
+    /// Drags the selected rows out of the bin, as File Explorer does (issue 1817): let go over a folder (ours or Explorer's), they are
+    /// restored there under their own names. The bin is read again when the drag is over, and once more a moment later (a drop on one
+    /// of our windows restores on the shell's thread after the drag has ended).
+    fn drag_rows_out(&mut self, cx: &mut Context<Self>) {
+        let keys: Vec<String> = rf_core::recycle_bin::command_targets(&self.order, &self.selected)
+            .into_iter()
+            .filter_map(|i| self.items.get(i))
+            .map(|it| rf_core::recycle_bin::key_of(&it.parsing_path))
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let ui_thread = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+        }
+        rf_win::dnd::drag_asked();
+        let (tx, rx) = futures::channel::oneshot::channel::<()>();
+        rf_win::sta::run_drag(move |owner| {
+            if let Err(e) = rf_win::recycle::drag_out(owner, ui_thread, &keys) {
+                log::warn!("recycle bin: drag: {e:#}");
+            }
+            let _ = tx.send(());
+        });
+        cx.spawn(async move |this, cx| {
+            if rx.await.is_err() {
+                return;
+            }
+            let _ = this.update(cx, |v, cx| v.reload(cx));
+            cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+            let _ = this.update(cx, |v, cx| v.reload(cx));
+        })
+        .detach();
     }
 
     /// Ctrl+X: the selected items go to the clipboard to be pasted into another folder (`rf_win::recycle::cut`).
@@ -244,7 +331,7 @@ impl RecycleView {
         cx.notify();
     }
 
-    fn empty_bin(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn empty_bin(&mut self, cx: &mut Context<Self>) {
         if self.items.is_empty() || self.busy {
             return;
         }
@@ -313,7 +400,7 @@ impl RecycleView {
         cx.notify();
     }
 
-    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.is_some() {
             return;
         }
@@ -555,6 +642,11 @@ impl RecycleView {
 
     fn end_press(&mut self, cx: &mut Context<Self>) {
         self.sweep = None;
+        // a press on a selected row that never became a drag: a plain click, the row alone
+        if let Some((i, _)) = self.drag_from.take() {
+            (self.selected, self.anchor) = rf_core::recycle_bin::click_selection(&self.order, &self.selected, self.anchor, i, false, false);
+            cx.notify();
+        }
         if self.band.take().is_some() {
             cx.notify();
         }
@@ -591,20 +683,7 @@ impl Render for RecycleView {
         let p = Palette::for_window(window);
         let total: u64 = self.items.iter().map(|i| i.size).sum();
         let has_sel = !self.selected.is_empty();
-        let search = match &self.search {
-            Some(s) => s.clone(),
-            None => {
-                let s = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Kutuda ara")));
-                self._search_sub = Some(cx.subscribe(&s, |this, _, ev: &InputEvent, cx| {
-                    if let InputEvent::Change = ev {
-                        this.rearrange(cx);
-                        cx.notify();
-                    }
-                }));
-                self.search = Some(s.clone());
-                s
-            }
-        };
+        let search = self.search_box(window, cx);
         let filtered = self.order.len() != self.items.len();
         let (sort_col, sort_desc) = self.sort;
         let name_width = Rc::new(Cell::new(self.name_width.unwrap_or(MIN_NAME_WIDTH)));
@@ -665,7 +744,9 @@ impl Render for RecycleView {
             .child(col_head("rb-h-loc", t!("Özgün konum"), Col::Location, Some(self.location_width), cx))
             .child(col_head("rb-h-del", t!("Silinme tarihi"), Col::Deleted, Some(self.deleted_width), cx))
             .child(col_head("rb-h-size", t!("Boyut"), Col::Size, Some(self.size_width), cx));
-        let header = h_flex()
+        // (while the command bar over the page is up it carries these, and the page keeps nothing above its columns, so that a folder's
+        // list and the bin's start at the same place)
+        let header = (!cx.global::<crate::settings::Settings>().show_toolbar).then(|| h_flex()
             .px_4()
             .py_3()
             .gap_2()
@@ -713,7 +794,7 @@ impl Render for RecycleView {
             )
             .child(
                 button("rb-settings", L::Settings, t!("Ayarlar"), true, &p).on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
-            );
+            ));
 
         let body: AnyElement = if self.loading && self.items.is_empty() {
             div().p_6().text_sm().text_color(p.text_secondary).child(t!("Yükleniyor…")).into_any_element()
@@ -808,6 +889,14 @@ impl Render for RecycleView {
                                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                                         this.row_hit = true;
                                         window.focus(&this.focus, cx);
+                                        // a plain press on a selected row may begin a drag of the selection (issue 1817): it is kept until the
+                                        // pointer moves or the button is let go (`drag_rows_out`, `end_press`)
+                                        let plain = !ev.modifiers.control && !ev.modifiers.shift;
+                                        if plain && this.selected.contains(&i) {
+                                            this.drag_from = Some((i, ev.position));
+                                            this.sweep = None;
+                                            return;
+                                        }
                                         // plain, Ctrl (one more or one less) and Shift (the run from the last clicked row), as in the folder list
                                         let (selected, anchor) = rf_core::recycle_bin::click_selection(&this.order, &this.selected, this.anchor, i, ev.modifiers.control, ev.modifiers.shift);
                                         (this.selected, this.anchor) = (selected, anchor);
@@ -816,6 +905,15 @@ impl Render for RecycleView {
                                     }),
                                 )
                                 .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                                    if let Some((_, at)) = this.drag_from {
+                                        if ev.pressed_button != Some(MouseButton::Left) {
+                                            this.drag_from = None;
+                                        } else if (ev.position.x - at.x).abs() > px(4.) || (ev.position.y - at.y).abs() > px(4.) {
+                                            this.drag_from = None;
+                                            this.drag_rows_out(cx);
+                                        }
+                                        return;
+                                    }
                                     let Some(from) = this.sweep else { return };
                                     if ev.pressed_button != Some(MouseButton::Left) {
                                         this.sweep = None;
@@ -917,7 +1015,7 @@ impl Render for RecycleView {
                 }
                 cx.notify();
             }))
-            .child(header)
+            .children(header)
             .child(if self.items.is_empty() {
                 body
             } else {

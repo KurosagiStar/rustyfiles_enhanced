@@ -167,6 +167,44 @@ it, and a look every 2 seconds catches the taskbar's hide taking force.
 
 Not run here: more than one monitor, a scale other than 100%.
 
+## A right click between the islands (setting "Adalar arasındaki boşlukta Dock menüsü" / Dock menu in the gap between islands)
+
+Off by default (`dock_gap_menu`). On: a right click in the room between two neighbouring islands opens the Dock's menu, the one of the
+empty glass (`island_menu`, `Spot::Glass`), above the click. Off: that click goes to what is behind the Dock, as before, which on the
+bare desktop is the desktop's menu, a few pixels from the glass where the same click opens the Dock's.
+
+Each island is a window of its own, clipped to its glass, so the room between two of them is nobody's. With the setting on each gap
+is a window of its own, of the corners' kind: topmost, never activated, a tool window, layered with alpha 1. Along the edge it is the
+room between the two glasses; across it, only what BOTH neighbours cover (`gaps::between`): beside the tall middle island it is as
+high as the low side island, and beside a tall side island of a thin dock it is as low as that island is drawn at the moment, so it
+never lies on the window above. It stands behind the islands in the z order, like the backdrop strip, because the middle island's
+glass and icons widen into this room under the pointer. There is none while the dock is hidden (a full-screen program, auto-hide) or
+its islands are sliding.
+
+THE STRIP UNDER THE DOCK. The glass ends 4 px short of the edge the dock stands at ("Windows, margins and the pointer"), and a
+pointer pushed to the screen's edge without aiming lands in that room: a right click there opened the desktop's menu too, right
+under an island. So the setting has one more window of the same kind per dock (`gaps::under`): along the edge from the first
+island's glass to the last one's, across it from where the glass ends to the edge of the area the islands were placed in. That is
+the monitor's edge while the dock has hidden Windows' taskbar, and the taskbar's top while the taskbar is there, so the strip never
+lies on the taskbar. It stops at the outer islands: the 12 px beside them and the screen's corners (Start, Show desktop) are as
+before. A right click in the strip under an icon opens the Dock's menu, not the icon's.
+
+A DRAG GOES THROUGH. A file dragged over a gap or the strip lands on what is behind it, as with the setting off: the desktop when
+nothing else is there. A drag finds its target by the window under the pointer and these windows are no drop targets, so while a
+mouse button is held that did not go down on one of them they let the pointer through (`WS_EX_TRANSPARENT`, which a layered window
+passes on to other programs' windows) and take it again when the button is up. A button that goes down ON one of them changes
+nothing until it is up, so the right click's release still arrives there. The buttons are looked at every 50 ms while the setting
+is on (`gaps::follow_buttons`; the state is `gaps::hold_next`, tested): the program that drags has the mouse to itself, so no
+window of the dock hears of a drag. A look can fall between a press on a gap and the message that tells the gap of it; with the
+pointer in a gap the first look therefore only waits for the next one.
+
+THE COST, and why it is a setting: a window takes every button, not the right one alone. While it is on, a left click and the wheel
+in a gap or in the strip do not reach the window or the desktop behind it. (Not a mouse hook, which would see every click on the PC and
+could let the other buttons through.)
+
+`rf_win::dock::gaps` has the rectangles (tested) and the windows; `dock/gaps.rs` starts and stops them with the setting and asks for
+them again when the dock's layout, its visibility or a side island's height changes. Nothing runs while the setting is off.
+
 ## The glass
 
 HyperGlass is behind each island: the same engine and the same look as the main window (the four Settings sliders reach the dock:
@@ -1425,6 +1463,9 @@ dock floats over Explorer's).
   an icon shows nothing.
 * **Simge sağ tık menüsü** / Right-click menu on icons. On by default (`dock_app_menu`). Off: a right click on an icon does nothing, as
   before.
+* **Adalar arasındaki boşlukta Dock menüsü** / Dock menu in the gap between islands. Off by default (`dock_gap_menu`). On: a right
+  click between two islands, or between the dock and the edge it stands at, opens the Dock's menu instead of the desktop's (see "A
+  right click between the islands").
 * **Pencere büyütüldüğünde dock'u incelt** / Make the dock thin when a window is maximized. On by default (`dock_thin_when_maximized`).
   Off: the dock of before, and nothing of the feature runs. What it does: "The thin dock" above.
 * **Başlat'ta önerilenler** / Recommended in Start. On by default (`dock_start_recommended`). The Start panel's "Önerilenler" section

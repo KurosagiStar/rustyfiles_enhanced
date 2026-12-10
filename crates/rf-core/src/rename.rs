@@ -104,6 +104,21 @@ pub fn split_ext(name: &str, is_dir: bool) -> (&str, &str) {
     }
 }
 
+/// Extensions Windows Explorer marks `NeverShowExt` (shortcuts).
+pub const SHORTCUT_EXTENSIONS: [&str; 4] = ["lnk", "url", "pif", "appref-ms"];
+
+/// Whether `ext` (with or without a leading dot) is a shortcut extension.
+pub fn is_shortcut_ext(ext: &str) -> bool {
+    let ext = ext.strip_prefix('.').unwrap_or(ext);
+    SHORTCUT_EXTENSIONS.iter().any(|s| ext.eq_ignore_ascii_case(s))
+}
+
+/// Whether `name` ends in a shortcut extension (leading-dot-only names like `".lnk"` are false).
+pub fn has_shortcut_ext(name: &str) -> bool {
+    let (_, ext) = split_ext(name, false);
+    is_shortcut_ext(ext)
+}
+
 fn title_case(s: &str) -> String {
     crate::sort::title(s)
 }
@@ -647,5 +662,20 @@ mod tests {
         let want: HashSet<String> = ["b", "c", "y", "same"].iter().map(|s| s.to_string()).collect();
         assert_eq!(fs, want);
         assert_eq!(plan(&[("a.txt".into(), "A.txt".into())], |i| format!("~t{i}")), vec![st("a.txt", "A.txt")]);
+    }
+
+    #[test]
+    fn shortcut_extensions_match_case_insensitively() {
+        for ext in ["lnk", ".lnk", "LNK", ".URL", "pif", ".PIF", "appref-ms", ".AppRef-MS"] {
+            assert!(is_shortcut_ext(ext), "{ext}");
+        }
+        for ext in ["", ".", "txt", ".exe", "lnkx", "my-lnk"] {
+            assert!(!is_shortcut_ext(ext), "{ext}");
+        }
+        assert!(has_shortcut_ext("4-Media.lnk"));
+        assert!(has_shortcut_ext("Site.URL"));
+        assert!(has_shortcut_ext("My.App.appref-ms"));
+        assert!(!has_shortcut_ext(".lnk"));
+        assert!(!has_shortcut_ext("report.pdf"));
     }
 }

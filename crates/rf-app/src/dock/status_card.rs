@@ -23,7 +23,8 @@ pub fn name(which: Status) -> &'static str {
     match which {
         Status::Eject => t!("Güvenli kaldırma"),
         Status::Security => t!("Windows Güvenliği"),
-        Status::Language => t!("Giriş dili"),
+        // (the IME's mode has no row of its own: it goes with the input language)
+        Status::Language | Status::ImeMode => t!("Giriş dili"),
         Status::Network => t!("Ağ"),
         Status::Volume => t!("Ses"),
         Status::Battery => t!("Pil"),
@@ -36,7 +37,7 @@ pub fn icon(which: Status) -> L {
     match which {
         Status::Eject => L::Eject,
         Status::Security => L::ShieldCheck,
-        Status::Language => L::Languages,
+        Status::Language | Status::ImeMode => L::Languages,
         Status::Network => L::Wifi,
         Status::Volume => L::Volume2,
         Status::Battery => L::BatteryFull,
@@ -46,7 +47,7 @@ pub fn icon(which: Status) -> L {
 /// What the card says under its title. (The sentence about the input language is a text of its own: it came later, and the first
 /// one keeps its translations.)
 fn desc() -> String {
-    format!("{} {}", t!("Sağ adanın kendi simgelerinin sırası ve hangilerinin görüneceği. Listede üstte olan solda durur. Sırayı oklarla, satırı sürükleyerek ya da simgeyi Dock'un üzerinde sürükleyerek değiştirebilirsiniz. Güvenli kaldırma simgesi yalnızca çıkarılabilir bir sürücü takılıyken görünür."), t!("Giriş dili simgesi yalnızca birden fazla klavye düzeni varken görünür."))
+    format!("{} {}", t!("Sağ adanın kendi simgelerinin sırası ve hangilerinin görüneceği. Listede üstte olan solda durur. Sırayı oklarla, satırı sürükleyerek ya da simgeyi Dock'un üzerinde sürükleyerek değiştirebilirsiniz. Güvenli kaldırma simgesi yalnızca çıkarılabilir bir sürücü takılıyken görünür."), t!("Giriş dili simgesi yalnızca birden fazla giriş yöntemi (klavye düzeni ya da IME) varken görünür; IME ile yazarken IME'nin modu da yanında görünür."))
 }
 
 /// A row of the list while it is dragged: which button, the row it came from, and its name (the picture that follows the pointer).

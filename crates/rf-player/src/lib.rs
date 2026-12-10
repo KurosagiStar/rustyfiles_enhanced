@@ -4,6 +4,7 @@ mod audio_out;
 mod clock;
 mod convert;
 mod player;
+mod png;
 mod present;
 mod source;
 mod stream;

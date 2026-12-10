@@ -37,6 +37,7 @@ use crate::theme::{self, Palette};
 
 const READONLY: u32 = 0x1;
 const HIDDEN: u32 = 0x2;
+const SYSTEM: u32 = 0x4;
 
 thread_local! {
     /// The Properties windows that are open: the items each one shows (see [`same_items`]), whether it is locked, its window.
@@ -110,7 +111,7 @@ fn open_on_display(paths: Vec<PathBuf>, images: Entity<ImageCache>, locked: bool
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(display, size(px(w), px(h)), cx))),
         display_id: display,
-        window_min_size: Some(size(px(420.), px(460.))),
+        window_min_size: Some(size(px(MIN_SIZE[0]), px(MIN_SIZE[1]))),
         window_background: crate::theme::cleartype_material(WindowBackgroundAppearance::MicaBackdrop),
         ..TitleBar::window_options()
     };
@@ -120,11 +121,14 @@ fn open_on_display(paths: Vec<PathBuf>, images: Entity<ImageCache>, locked: bool
         cx.new(|cx| {
             let mut v = PropsView::new(paths, images, window, cx);
             v.locked = locked;
-            // (opened on a page of its own: the Hashes of one file, see `open_hashes`; the page is there once the item is read)
-            if start == Page::Hashes && v.paths.len() == 1 && v.paths[0].is_file() {
+            let eff = default_start_page(&v.paths, start);
+            // (opened on a page of its own: Hashes, or Shortcut / WebShortcut when opening a .lnk / .url)
+            if eff == Page::Hashes && v.paths.len() == 1 && v.paths[0].is_file() {
                 let path = v.paths[0].clone();
                 v.hash = Some(cx.new(|cx| crate::hash_panel::HashPanel::new(path, cx)));
                 v.start_page = Some(Page::Hashes);
+            } else if eff != Page::General {
+                v.start_page = Some(eff);
             }
             v
         })
@@ -150,9 +154,20 @@ fn items_changed(window: AnyWindowHandle, paths: &[PathBuf]) {
 }
 
 /// The Properties window's size the first time (logical px).
-pub const DEFAULT_SIZE: [f32; 2] = [460., 600.];
+pub const DEFAULT_SIZE: [f32; 2] = [520., 640.];
 /// The window's least size (as `window_min_size`).
-const MIN_SIZE: [f32; 2] = [420., 460.];
+const MIN_SIZE: [f32; 2] = [460., 460.];
+
+fn default_start_page(paths: &[PathBuf], start: Page) -> Page {
+    if start != Page::General || paths.len() != 1 {
+        return start;
+    }
+    match ext_of(&paths[0]).as_str() {
+        "lnk" => Page::Shortcut,
+        "url" | "website" => Page::WebShortcut,
+        _ => Page::General,
+    }
+}
 
 /// `wanted`, no smaller than [`MIN_SIZE`] and no larger than 90 % of the display (`screen`, when known).
 fn fit_size(wanted: [f32; 2], screen: Option<[f32; 2]>) -> [f32; 2] {
@@ -188,11 +203,25 @@ mod size_tests {
         // a laptop at 150 %: 1366 x 768 physical is about 910 x 512 logical
         assert_eq!(fit_size([500., 680.], Some([910., 512.])), [500., 460.8]);
         // never under the least size
-        assert_eq!(fit_size([100., 100.], None), [420., 460.]);
+        assert_eq!(fit_size([100., 100.], None), [460., 460.]);
+    }
+
+    #[test]
+    fn shortcuts_open_on_shortcut_tab_by_default() {
+        use super::{Page, default_start_page};
+        use std::path::PathBuf;
+        assert_eq!(default_start_page(&[PathBuf::from(r"C:\App\a.lnk")], Page::General), Page::Shortcut);
+        assert_eq!(default_start_page(&[PathBuf::from(r"C:\App\a.URL")], Page::General), Page::WebShortcut);
+        assert_eq!(default_start_page(&[PathBuf::from(r"C:\App\a.txt")], Page::General), Page::General);
+        assert_eq!(
+            default_start_page(&[PathBuf::from(r"C:\App\a.lnk"), PathBuf::from(r"C:\App\b.lnk")], Page::General),
+            Page::General
+        );
+        assert_eq!(default_start_page(&[PathBuf::from(r"C:\App\a.lnk")], Page::Hashes), Page::Hashes);
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Page {
     General,
     Shortcut,
@@ -252,11 +281,12 @@ struct Attrs {
     indexed: Flag,
     compressed: Flag,
     encrypted: Flag,
+    system: Flag,
 }
 
 impl Attrs {
-    fn all(&mut self) -> [&mut Flag; 6] {
-        [&mut self.readonly, &mut self.hidden, &mut self.archive, &mut self.indexed, &mut self.compressed, &mut self.encrypted]
+    fn all(&mut self) -> [&mut Flag; 7] {
+        [&mut self.readonly, &mut self.hidden, &mut self.archive, &mut self.indexed, &mut self.compressed, &mut self.encrypted, &mut self.system]
     }
     fn changed(&self) -> bool {
         let mut c = *self;
@@ -270,7 +300,7 @@ impl Attrs {
 }
 
 /// Folds one item's attribute bits into the selection's tri-states.
-fn merge_attrs(acc: &mut [Option<bool>; 6], attrs: u32, first: bool) {
+fn merge_attrs(acc: &mut [Option<bool>; 7], attrs: u32, first: bool) {
     let bits = [
         attrs & READONLY != 0,
         attrs & HIDDEN != 0,
@@ -278,13 +308,14 @@ fn merge_attrs(acc: &mut [Option<bool>; 6], attrs: u32, first: bool) {
         attrs & NOT_INDEXED == 0,
         attrs & COMPRESSED != 0,
         attrs & ENCRYPTED != 0,
+        attrs & SYSTEM != 0,
     ];
     for (a, b) in acc.iter_mut().zip(bits) {
         *a = if first || *a == Some(b) { Some(b) } else { None };
     }
 }
 
-fn attrs_from(v: [Option<bool>; 6]) -> Attrs {
+fn attrs_from(v: [Option<bool>; 7]) -> Attrs {
     Attrs {
         readonly: Flag::load(v[0]),
         hidden: Flag::load(v[1]),
@@ -292,6 +323,7 @@ fn attrs_from(v: [Option<bool>; 6]) -> Attrs {
         indexed: Flag::load(v[3]),
         compressed: Flag::load(v[4]),
         encrypted: Flag::load(v[5]),
+        system: Flag::load(v[6]),
     }
 }
 
@@ -573,7 +605,7 @@ impl PropsView {
                         v.link = Some(d);
                     }
                     if let Some(Ok(i)) = &l.info {
-                        let mut acc = [None; 6];
+                        let mut acc = [None; 7];
                         merge_attrs(&mut acc, i.attrs, true);
                         v.attrs = attrs_from(acc);
                         if v.drive.is_none() {
@@ -599,13 +631,13 @@ impl PropsView {
                 })
                 .detach();
             }
-            let (tx, mut rx) = futures::channel::mpsc::unbounded::<(Totals, [Option<bool>; 6])>();
+            let (tx, mut rx) = futures::channel::mpsc::unbounded::<(Totals, [Option<bool>; 7])>();
             std::thread::Builder::new()
                 .name("rf-props".into())
                 .spawn(move || {
                     let cache = crate::preview::size_cache();
                     let mut t = Totals::default();
-                    let mut acc = [None; 6];
+                    let mut acc = [None; 7];
                     let mut first_file = true;
                     for (i, p) in paths.iter().enumerate() {
                         if cancel.load(Ordering::Relaxed) {
@@ -812,7 +844,7 @@ impl PropsView {
         // attribute bits to set / clear, compression and encryption to switch
         let a = self.attrs;
         let (mut set, mut clear) = (0u32, 0u32);
-        for (flag, bit, inverted) in [(a.readonly, READONLY, false), (a.hidden, HIDDEN, false), (a.archive, ARCHIVE, false), (a.indexed, NOT_INDEXED, true)] {
+        for (flag, bit, inverted) in [(a.readonly, READONLY, false), (a.hidden, HIDDEN, false), (a.system, SYSTEM, false), (a.archive, ARCHIVE, false), (a.indexed, NOT_INDEXED, true)] {
             if let (true, Some(on)) = (flag.changed(), flag.now) {
                 if on != inverted {
                     set |= bit;
@@ -1229,6 +1261,7 @@ impl PropsView {
             section(p, t!("Öznitelikler")),
             flag("ro", if dir { t!("Salt okunur (yalnızca klasördeki dosyalar için geçerlidir)") } else { t!("Salt okunur") }, a.readonly, |a| &mut a.readonly, cx),
             flag("hid", t!("Gizli"), a.hidden, |a| &mut a.hidden, cx),
+            flag("sys", t!("Sistem özniteliği"), a.system, |a| &mut a.system, cx),
         ];
         let open = self.advanced_open;
         rows.push(
@@ -1432,7 +1465,7 @@ impl PropsView {
                     field(t!("Hedef"), &inp.target),
                     field(t!("Bağımsız değişkenler"), &inp.args),
                     field(t!("Başlangıç yeri"), &inp.dir),
-                    field(t!("Açıklama"), &inp.comment),
+                    field(t!("Yorum"), &inp.comment),
                     hotkey_row,
                     h_flex()
                         .w_full()
@@ -2033,7 +2066,7 @@ fn row(p: &Palette, k: &'static str, v: String) -> AnyElement {
         .items_start()
         .py(px(7.))
         .text_sm()
-        .child(div().w(px(150.)).flex_shrink_0().text_color(p.text_secondary).child(k))
+        .child(div().w(px(130.)).flex_shrink_0().text_color(p.text_secondary).child(k))
         .child(value_cell(p, group, v))
         .into_any_element()
 }
@@ -2079,7 +2112,7 @@ fn row_dyn(p: &Palette, k: String, v: String) -> AnyElement {
         .items_start()
         .py(px(7.))
         .text_sm()
-        .child(div().w(px(150.)).flex_shrink_0().overflow_hidden().text_ellipsis().text_color(p.text_secondary).child(k))
+        .child(div().w(px(130.)).flex_shrink_0().overflow_hidden().text_ellipsis().text_color(p.text_secondary).child(k))
         .child(value_cell(p, group, v))
         .into_any_element()
 }
@@ -2092,7 +2125,7 @@ fn row_with(p: &Palette, k: &'static str, v: String, action: AnyElement) -> AnyE
         .items_center()
         .py(px(5.))
         .text_sm()
-        .child(div().w(px(150.)).flex_shrink_0().text_color(p.text_secondary).child(k))
+        .child(div().w(px(130.)).flex_shrink_0().text_color(p.text_secondary).child(k))
         .child(div().flex_1().min_w_0().child(v))
         .child(action)
         .into_any_element()
@@ -2127,32 +2160,27 @@ fn link_button(p: &Palette, id: &'static str, icon: L, label: &'static str) -> S
         .child(label)
 }
 
-fn text_field(p: &Palette, input: &Entity<InputState>) -> AnyElement {
-    div()
-        .flex_1()
-        .min_w_0()
-        .h(px(30.))
-        .px_2()
-        .flex()
-        .items_center()
-        .rounded(theme::RADIUS_SM)
-        .bg(p.content_bg)
-        .border_1()
-        .border_color(p.border)
-        .child(crate::text_menu::input(input).appearance(false))
-        .into_any_element()
+fn text_field(_p: &Palette, input: &Entity<InputState>) -> AnyElement {
+    div().flex_1().min_w_0().child(crate::text_menu::input(input)).into_any_element()
 }
 
 fn card(p: &Palette, rows: Vec<AnyElement>) -> AnyElement {
+    let mut children = Vec::with_capacity(rows.len() * 2);
+    for (i, r) in rows.into_iter().enumerate() {
+        if i > 0 {
+            children.push(div().w_full().h(px(1.)).bg(p.divider).into_any_element());
+        }
+        children.push(r);
+    }
     v_flex()
         .w_full()
         .px_4()
-        .py_2()
+        .py_1()
         .rounded(theme::RADIUS)
         .bg(p.card_bg)
         .border_1()
         .border_color(p.border)
-        .children(rows)
+        .children(children)
         .into_any_element()
 }
 
@@ -2240,38 +2268,54 @@ impl Render for PropsView {
         if !pages.iter().any(|(pg, _)| *pg == self.page) {
             self.page = Page::General;
         }
-        let mut tabs = h_flex().flex_wrap().p(px(2.)).gap(px(2.)).rounded(theme::RADIUS_SM).bg(p.content_bg).border_1().border_color(p.border);
         let show_tabs = pages.len() > 1;
-        for (pg, label) in pages {
+        let tab_btn = |pg: Page, label: &'static str| {
             let on = pg == self.page;
-            tabs = tabs.child(
-                div()
-                    .id(label)
-                    .flex_grow(1.)
-                    .h(px(28.))
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .text_sm()
-                    .when(on, |d| d.bg(p.card_bg).shadow_sm().font_weight(FontWeight::MEDIUM))
-                    .when(!on, |d| d.text_color(p.text_secondary).hover(|s| s.bg(p.hover)))
-                    .child(label)
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        v.page = pg;
-                        match pg {
-                            Page::Hashes if v.hash.is_none() => {
-                                let path = v.paths[0].clone();
-                                v.hash = Some(cx.new(|cx| crate::hash_panel::HashPanel::new(path, cx)));
-                            }
-                            Page::Security | Page::Details => v.load_security(cx),
-                            _ => {}
+            div()
+                .id(label)
+                .flex_1()
+                .h(px(32.))
+                .px_2()
+                .whitespace_nowrap()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .border_b_2()
+                .when(on, |d| d.border_color(p.accent).text_color(p.text).font_weight(FontWeight::SEMIBOLD))
+                .when(!on, |d| d.border_color(gpui_kit::transparent_black()).text_color(p.text_secondary).hover(|s| s.text_color(p.text)))
+                .child(label)
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.page = pg;
+                    match pg {
+                        Page::Hashes if v.hash.is_none() => {
+                            let path = v.paths[0].clone();
+                            v.hash = Some(cx.new(|cx| crate::hash_panel::HashPanel::new(path, cx)));
                         }
-                        cx.notify();
-                    })),
-            );
-        }
+                        Page::Security | Page::Details => v.load_security(cx),
+                        _ => {}
+                    }
+                    cx.notify();
+                }))
+        };
+        let split_rows = pages.len() > 5 && f32::from(window.viewport_size().width) < 600.;
+        let tabs = if split_rows {
+            let mid = pages.len().div_ceil(2);
+            let (top, bottom) = pages.split_at(mid);
+            v_flex()
+                .w_full()
+                .child(h_flex().w_full().gap_1().border_b_1().border_color(p.divider).children(top.iter().map(|&(pg, l)| tab_btn(pg, l))))
+                .child(h_flex().w_full().gap_1().border_b_1().border_color(p.divider).children(bottom.iter().map(|&(pg, l)| tab_btn(pg, l))))
+                .into_any_element()
+        } else {
+            h_flex()
+                .w_full()
+                .gap_1()
+                .border_b_1()
+                .border_color(p.divider)
+                .children(pages.iter().map(|&(pg, l)| tab_btn(pg, l)))
+                .into_any_element()
+        };
 
         let body: Vec<AnyElement> = match self.page {
             Page::General => self.render_general(&p, cx),
@@ -2335,16 +2379,23 @@ impl Render for PropsView {
             )
             .child(
                 v_flex()
+                    .flex_shrink_0()
+                    .px_5()
+                    .pt_2()
+                    .pb_3()
+                    .gap_3()
+                    .child(h_flex().gap_3().items_center().child(div().size(px(48.)).flex_shrink_0().flex().items_center().justify_center().child(icon)).child(name))
+                    .when(show_tabs, |d| d.child(tabs)),
+            )
+            .child(
+                v_flex()
                     .id("props-body")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .px_5()
-                    .pt_2()
                     .pb_4()
                     .gap_4()
-                    .child(h_flex().gap_3().items_center().child(div().size(px(48.)).flex_shrink_0().flex().items_center().justify_center().child(icon)).child(name))
-                    .when(show_tabs, |d| d.child(tabs))
                     .children(body),
             )
             .child(
@@ -2380,7 +2431,7 @@ mod tests {
 
     #[test]
     fn attribute_tristates_merge() {
-        let mut acc = [None; 6];
+        let mut acc = [None; 7];
         merge_attrs(&mut acc, READONLY | ARCHIVE, true);
         merge_attrs(&mut acc, ARCHIVE | NOT_INDEXED, false);
         // read-only mixed, hidden off, archive on, indexed mixed
@@ -2391,6 +2442,23 @@ mod tests {
         assert!(a.changed());
         a.commit();
         assert!(!a.changed());
+    }
+
+    #[test]
+    fn system_attribute_is_independent_and_tracks_mixed_selections() {
+        let mut acc = [None; 7];
+        merge_attrs(&mut acc, super::SYSTEM, true);
+        merge_attrs(&mut acc, super::SYSTEM | super::HIDDEN, false);
+        assert_eq!(acc[6], Some(true));
+        assert_eq!(acc[1], None);
+        let mut a = attrs_from(acc);
+        a.system.toggle();
+        assert!(a.changed());
+        assert!(!a.hidden.changed());
+        a.commit();
+        assert!(!a.changed());
+        merge_attrs(&mut acc, 0, false);
+        assert_eq!(acc[6], None);
     }
 
     #[test]

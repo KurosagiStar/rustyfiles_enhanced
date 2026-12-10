@@ -266,6 +266,36 @@ pub fn cut(items: &[RecycleItem]) -> anyhow::Result<()> {
     invoke_on(items, s!("cut"))
 }
 
+/// The bin's own data object for its items whose keys (`rf_core::recycle_bin::key_of` of the parsing path) are `keys`: what File
+/// Explorer drags out of the bin. Dropped on a folder it restores the items there under their own names; its file list (`CF_HDROP`)
+/// holds their `$R` names, which is all a window that only reads paths sees (ours: [`drop_into`]).
+fn data_object(keys: &[String]) -> anyhow::Result<windows::Win32::System::Com::IDataObject> {
+    let folder = bin_folder()?;
+    let found = find_by_keys(&folder, keys)?;
+    anyhow::ensure!(!found.is_empty(), crate::tr::tr("Öğeler Geri Dönüşüm Kutusu'nda bulunamadı"));
+    let raw: Vec<*const ITEMIDLIST> = found.iter().map(|p| p.0 as *const _).collect();
+    Ok(unsafe { folder.GetUIObjectOf(HWND::default(), &raw, None)? })
+}
+
+/// Drags items of the bin out of the app, as File Explorer drags them out of its bin (issue 1817: "Cannot drag files from Recycle
+/// Bin to another folder"): let go over a folder, they are restored there under their own names. A move only, as Explorer's bin
+/// allows. Runs the modal drag on the calling thread, the drag thread (`sta::run_drag`), like `dnd::drag_out`.
+pub fn drag_out(owner: HWND, ui_thread: u32, keys: &[String]) -> anyhow::Result<windows::Win32::System::Ole::DROPEFFECT> {
+    let data = data_object(keys)?;
+    crate::dnd::drag_data(owner, ui_thread, data, windows::Win32::System::Ole::DROPEFFECT_MOVE)
+}
+
+/// Items of the bin dropped on one of our windows, given as the `$R` paths of the drop's file list: the bin's own data object for
+/// them is dropped on `dir` with the shell, which restores them there under their own names. Moving the `$R` paths with our own
+/// engine would leave them named `$R…` and leave their `$I` records in the bin. Call on the shell STA thread (`sta::run`).
+pub fn drop_into(owner: HWND, dir: &std::path::Path, bin_paths: &[std::path::PathBuf]) -> anyhow::Result<()> {
+    // (the shell's file engine does the move: with no shell window it would sit in its own progress window for ever)
+    refuse_without_shell(crate::engine_guard::Op::RestoreFromBin)?;
+    let keys: Vec<String> = bin_paths.iter().map(|p| rf_core::recycle_bin::key_of(&p.to_string_lossy())).collect();
+    let data = data_object(&keys)?;
+    crate::sendto::drop_data(owner, dir, &data, windows::Win32::System::Ole::DROPEFFECT_MOVE)
+}
+
 /// Whether `path` lies inside a Recycle Bin (`X:\$Recycle.Bin\...`): what the bin's "cut" puts on the clipboard.
 pub fn in_bin(path: &std::path::Path) -> bool {
     path.to_string_lossy().to_lowercase().contains("\\$recycle.bin\\")
@@ -401,6 +431,38 @@ pub fn info() -> anyhow::Result<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Items of the bin dropped on a folder (issue 1817), as a drop on one of our windows hands them over (their `$R` paths): they
+    /// arrive there under their own names and leave the bin. Changes the user's bin (one file of this test goes in and out), so it
+    /// runs only when asked: `cargo test -p rf-win --lib dropped_from_the_bin -- --ignored`.
+    #[test]
+    #[ignore]
+    fn dropped_from_the_bin_on_a_folder_it_is_restored_there() {
+        let root = std::env::temp_dir().join(format!("rf-bindrop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (from, to) = (root.join("from"), root.join("to"));
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        let name = format!("rf-bindrop-{}.txt", std::process::id());
+        std::fs::write(from.join(&name), b"drop me").unwrap();
+        crate::fileops::delete(&[from.join(&name)], false).unwrap();
+        let item = list().unwrap().into_iter().find(|i| i.name == name).expect("the file is in the bin");
+        let bin_path = std::path::PathBuf::from(&item.parsing_path);
+        let dir = to.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::sta::run(move |owner| {
+            let _ = tx.send(drop_into(owner, &dir, &[bin_path]).map_err(|e| format!("{e:#}")));
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap().unwrap();
+        let arrived = to.join(&name);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !arrived.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(std::fs::read(&arrived).ok().as_deref(), Some(&b"drop me"[..]), "restored under its own name");
+        assert!(!list().unwrap().iter().any(|i| i.name == name), "it left the bin");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// Cut in the bin, paste into a folder: the item arrives there under its own name and leaves the bin. Changes the user's bin
     /// (one file of this test goes in and out), so it runs only when asked: `cargo test -p rf-win --lib cut_from_the_bin -- --ignored`.

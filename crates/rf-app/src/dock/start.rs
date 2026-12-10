@@ -1964,6 +1964,17 @@ impl StartView {
         };
         let dismiss = dismiss_listener;
         let backdrop = backdrop_of;
+        // A menu as wide as its longest row, never narrower than it was and never wider than the panel: a longer translation ran
+        // out of the fixed width (Discord, 2026-12-09: Russian "Run as administrator" in a pinned app's menu).
+        let (row_px, row_style) = (rems(0.875).to_pixels(window.rem_size()), window.text_style());
+        let fit_w = |labels: &[&str], at_least: f32| -> f32 {
+            let widest = labels
+                .iter()
+                .map(|l| f32::from(window.text_system().layout_line(l, row_px, &[row_style.to_run(l.len())], None).width))
+                .fold(0.0f32, f32::max);
+            // the column's padding, the row's padding, the icon and the gap beside it
+            (widest + 2.0 * 6.0 + 2.0 * 10.0 + 16.0 + 12.0 + 2.0).max(at_least).min((view_w - 16.0).max(at_least))
+        };
 
         // ---- the open folder (under the app menu, which an app in it opens)
         out.extend(self.render_folder(pal, view_w, view_h, cx));
@@ -1972,8 +1983,16 @@ impl StartView {
         if let Some(m) = &self.app_menu {
             let pinned = self.pins.is_pinned(&m.app.id);
             let items = m.items();
+            let label_of = |it: AppMenuItem| match it {
+                AppMenuItem::Pin if pinned => (L::PinOff, t!("Sabitlemeyi kaldır")),
+                AppMenuItem::Pin => (L::Pin, t!("Başlat'a sabitle")),
+                AppMenuItem::Admin => (L::ShieldCheck, t!("Yönetici olarak çalıştır")),
+                AppMenuItem::Location => (L::FolderOpen, t!("Dosya konumunu aç")),
+                AppMenuItem::OutOfFolder => (L::LogOut, t!("Klasörden çıkar")),
+            };
+            let menu_w = fit_w(&items.iter().map(|&it| label_of(it).1).collect::<Vec<_>>(), MENU_W);
             let h = items.len() as f32 * MENU_ROW + 12.0;
-            let x = f32::from(m.at.x).min(view_w - MENU_W - 8.0).max(8.0);
+            let x = f32::from(m.at.x).min(view_w - menu_w - 8.0).max(8.0);
             let y = f32::from(m.at.y).min(view_h - h - 8.0).max(8.0);
             let hi = self.app_hi.min(items.len().saturating_sub(1));
             out.push(backdrop(cx).into_any_element());
@@ -1982,7 +2001,7 @@ impl StartView {
                 .absolute()
                 .left(px(x))
                 .top(px(y))
-                .w(px(MENU_W))
+                .w(px(menu_w))
                 .p(px(6.))
                 .rounded(theme::RADIUS)
                 .bg(menu_fill)
@@ -1991,13 +2010,7 @@ impl StartView {
                 .shadow_lg()
                 .occlude();
             for (i, it) in items.into_iter().enumerate() {
-                let (icon, label) = match it {
-                    AppMenuItem::Pin if pinned => (L::PinOff, t!("Sabitlemeyi kaldır")),
-                    AppMenuItem::Pin => (L::Pin, t!("Başlat'a sabitle")),
-                    AppMenuItem::Admin => (L::ShieldCheck, t!("Yönetici olarak çalıştır")),
-                    AppMenuItem::Location => (L::FolderOpen, t!("Dosya konumunu aç")),
-                    AppMenuItem::OutOfFolder => (L::LogOut, t!("Klasörden çıkar")),
-                };
+                let (icon, label) = label_of(it);
                 col = col.child(item(("m", i), icon, label, i == hi).on_click(cx.listener(move |this, _, _, cx| this.app_menu_do(it, cx))));
             }
             out.push(col.into_any_element());
@@ -2023,7 +2036,7 @@ impl StartView {
                     .absolute()
                     .left(px(8.))
                     .bottom(px(extra_bottom + 8.0))
-                    .w(px(MENU_W + 12.0))
+                    .w(px(fit_w(&rows.iter().map(|r| r.label).collect::<Vec<_>>(), MENU_W) + 12.0))
                     .h(px(h))
                     .p(px(6.))
                     .rounded(theme::RADIUS)
@@ -2106,7 +2119,7 @@ impl StartView {
                         Some(h) => d.top(px(h.power_menu_top())),
                         None => d.bottom(px(BOTTOM_H + 6.0)),
                     })
-                    .w(px(MENU_W))
+                    .w(px(fit_w(&self.power_items.iter().map(|&a| power_label(a)).collect::<Vec<_>>(), MENU_W)))
                     .p(px(6.))
                     .rounded(theme::RADIUS)
                     .bg(menu_fill)

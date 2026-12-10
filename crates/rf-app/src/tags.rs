@@ -92,6 +92,24 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut TagStore)) {
     cx.refresh_windows();
 }
 
+/// After a deletion of ours: the deleted items that carried a tag (or held tagged items) are looked at on the disk, off this thread,
+/// and the ones that are really gone leave the tags. Home counted them still, and the tag's list showed them (issue 1722).
+pub fn forget_deleted(cx: &mut App, paths: Vec<PathBuf>) {
+    let store = &cx.global::<Tags>().0;
+    let tagged: Vec<PathBuf> = paths.into_iter().filter(|p| store.holds(p)).collect();
+    if tagged.is_empty() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let gone: Vec<PathBuf> =
+            cx.background_spawn(async move { tagged.into_iter().filter(|p| std::fs::symlink_metadata(p).is_err()).collect() }).await;
+        if !gone.is_empty() {
+            let _ = cx.update(|cx| update(cx, |t| t.forget(&gone)));
+        }
+    })
+    .detach();
+}
+
 pub fn color(c: u32) -> Hsla {
     rgb(c).into()
 }

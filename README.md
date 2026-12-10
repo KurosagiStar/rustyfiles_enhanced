@@ -275,7 +275,11 @@ others) are in the sidebar.
 
 **Files.** Undo and redo for renames, copies, moves, deleting to the Recycle Bin and folder
 flattening. Bulk rename. Duplicate, copy or move to the other pane, and paste copied text or a
-picture as a new file. The full Explorer context menu with Send to, drag and drop with Explorer, the
+picture as a new file. Compare the two panes' folders (<kbd>Shift</kbd>+<kbd>F2</kbd>): what the other
+folder lacks, has newer, older or of another size is marked, "Select what's different" selects what to
+copy, and "Compare the panes' contents too" reads the files that still look the same. Times two seconds
+apart count as the same (FAT keeps them to two seconds), but a FAT or exFAT drive can store local time:
+files copied there before a daylight saving change can then show as an hour newer or older. The full Explorer context menu with Send to, drag and drop with Explorer, the
 desktop, browsers and Outlook, and drop targets on tabs, pinned folders, folders and programs. Send
 files to your other computers with [Ferry](#ferry), and download with [HyperDownload](#hyperdownload).
 
@@ -481,6 +485,7 @@ cd rustyfiles
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>1</kbd> … <kbd>5</kbd> | Details, grid, columns, cards, list |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd>, <kbd>F6</kbd> | Dual pane, switch pane |
 | <kbd>Shift</kbd>+<kbd>F5</kbd> / <kbd>Shift</kbd>+<kbd>F6</kbd> | Copy, move to the other pane |
+| <kbd>Shift</kbd>+<kbd>F2</kbd> | Compare the two panes |
 | <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> | Duplicate |
 | <kbd>Alt</kbd>+<kbd>P</kbd>, <kbd>Ctrl</kbd>+<kbd>B</kbd> | Preview pane, sidebar |
 | <kbd>Space</kbd> | DirectLook |

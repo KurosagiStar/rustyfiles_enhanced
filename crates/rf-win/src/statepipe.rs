@@ -18,7 +18,8 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_OUTBOUND, ReadFile, WriteFile,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, PeekNamedPipe,
+    WaitNamedPipeW,
 };
 use windows::core::PCWSTR;
 
@@ -38,8 +39,12 @@ fn sddl(sid: &str) -> String {
 /// Serves the pipe on a thread of its own for as long as the process lives: each connection gets `answer()` and is closed. `false`
 /// when it could not be set up (no SID, or the pipe could not be made).
 pub fn serve(answer: impl Fn() -> String + Send + 'static) -> bool {
+    serve_at(pipe_name(), answer)
+}
+
+/// [`serve`] under another name (the tests use one of their own: the user's rustyfiles may be serving the real one).
+fn serve_at(name: String, answer: impl Fn() -> String + Send + 'static) -> bool {
     let Some(sid) = crate::dock::startuser::current_sid() else { return false };
-    let name = pipe_name();
     let mut sd = PSECURITY_DESCRIPTOR::default();
     let text = wide(sddl(&sid));
     if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(text.as_ptr()), SDDL_REVISION_1, &mut sd, None) }.is_err() {
@@ -83,22 +88,55 @@ pub fn serve(answer: impl Fn() -> String + Send + 'static) -> bool {
         .is_ok()
 }
 
+/// How long [`ask`] waits for the answer once it is connected. The app answers within 2 s (`state_api`: it waits that long for its
+/// interface thread and then says it did not answer), so this is only reached when nobody is there to write.
+const READ_LIMIT: Duration = Duration::from_secs(5);
+
 /// Asks the running rustyfiles for its state (`None`: none answers, or the state API is off).
 pub fn ask(wait: Duration) -> Option<String> {
-    let w = wide(pipe_name());
+    ask_at(&pipe_name(), wait, READ_LIMIT)
+}
+
+/// [`ask`] of the pipe `name`, waiting at most `read_limit` for the answer.
+///
+/// WHY it does not simply read until the end: a read of a pipe waits for ever when the other end is connected and never writes nor
+/// closes, which is what a process that is being torn down leaves behind (its serving thread is gone, its pipe is not yet). The
+/// test of this module met exactly that, from a test program that had not finished exiting, and hung; and a process stuck in such a
+/// read cannot finish exiting either, so it left its own pipe in the same state for the next one. `rustyfiles --state` would hang the
+/// same way. So it only reads what is there, and gives up at the limit.
+fn ask_at(name: &str, wait: Duration, read_limit: Duration) -> Option<String> {
+    let w = wide(name);
     unsafe {
         let _ = WaitNamedPipeW(PCWSTR(w.as_ptr()), wait.as_millis().min(u32::MAX as u128) as u32);
         let h: HANDLE = CreateFileW(PCWSTR(w.as_ptr()), FILE_GENERIC_READ.0, FILE_SHARE_NONE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None).ok()?;
+        let until = std::time::Instant::now() + read_limit;
         let mut out = Vec::new();
         let mut buf = vec![0u8; 64 * 1024];
-        loop {
+        let ended = loop {
+            let mut ready = 0u32;
+            // (fails once the writer has closed its end: the answer is complete)
+            if PeekNamedPipe(h, None, 0, None, Some(&mut ready), None).is_err() {
+                break true;
+            }
+            if ready == 0 {
+                if std::time::Instant::now() >= until {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
             let mut got = 0u32;
-            if ReadFile(h, Some(&mut buf), Some(&mut got), None).is_err() || got == 0 {
-                break;
+            // (never blocks: at least `ready` bytes are waiting)
+            let n = (ready as usize).min(buf.len());
+            if ReadFile(h, Some(&mut buf[..n]), Some(&mut got), None).is_err() || got == 0 {
+                break true;
             }
             out.extend_from_slice(&buf[..got as usize]);
-        }
+        };
         let _ = CloseHandle(h);
+        if !ended {
+            return None;
+        }
         String::from_utf8(out).ok()
     }
 }
@@ -112,13 +150,53 @@ mod tests {
         assert_eq!(sddl("S-1-5-21-1-2-3-1001"), "D:P(A;;GA;;;S-1-5-21-1-2-3-1001)(A;;GA;;;SY)(A;;GA;;;BA)");
     }
 
+    /// A pipe of the test's own: under the real name it would meet the user's rustyfiles if that is running with the state API on.
+    fn test_pipe(what: &str) -> String {
+        format!(r"\\.\pipe\rustyfiles-state-test-{what}-{}", std::process::id())
+    }
+
     #[test]
     fn an_answer_goes_through() {
-        assert!(serve(|| "{\"ok\":true}".to_string()));
+        let name = test_pipe("answer");
+        assert!(serve_at(name.clone(), || "{\"ok\":true}".to_string()));
         let got = (0..50).find_map(|_| {
             std::thread::sleep(Duration::from_millis(20));
-            ask(Duration::from_millis(200))
+            ask_at(&name, Duration::from_millis(200), READ_LIMIT)
         });
         assert_eq!(got.as_deref(), Some("{\"ok\":true}"));
+    }
+
+    #[test]
+    fn a_long_answer_comes_whole() {
+        let name = test_pipe("long");
+        let text: String = (0..20_000).map(|i| format!("{i},")).collect();
+        let want = text.clone();
+        assert!(serve_at(name.clone(), move || text.clone()));
+        let got = (0..50).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            ask_at(&name, Duration::from_millis(200), READ_LIMIT)
+        });
+        assert_eq!(got.map(|g| g.len()), Some(want.len()));
+    }
+
+    /// A server that takes the connection and then neither writes nor closes (what a process being torn down leaves): the question
+    /// gives up at its limit instead of waiting for ever.
+    #[test]
+    fn a_pipe_that_never_answers_is_given_up_on() {
+        let name = test_pipe("silent");
+        let w = wide(&name);
+        let pipe = unsafe {
+            CreateNamedPipeW(PCWSTR(w.as_ptr()), PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 1 << 16, 0, 0, None)
+        };
+        assert!(!pipe.is_invalid());
+        let h = pipe.0 as isize;
+        let server = std::thread::spawn(move || {
+            let _ = unsafe { ConnectNamedPipe(HANDLE(h as *mut _), None) };
+        });
+        let t = std::time::Instant::now();
+        assert_eq!(ask_at(&name, Duration::from_secs(2), Duration::from_millis(300)), None);
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        server.join().unwrap();
+        let _ = unsafe { CloseHandle(pipe) };
     }
 }

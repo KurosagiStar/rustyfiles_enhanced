@@ -1,6 +1,9 @@
 use std::ops::Range;
 
-use gpui_kit::{Context, Entity, KeyDownEvent, component::input::InputState};
+use gpui_kit::{
+    AbsoluteLength, AnyElement, App, Bounds, ContentMask, Context, Element, ElementId, Entity, GlobalElementId, Hsla, InspectorElementId,
+    IntoElement, KeyDownEvent, LayoutId, Pixels, TextRun, Window, component::input::InputState, fill, point, size,
+};
 use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -54,7 +57,7 @@ enum VisualDirection {
     Right,
 }
 
-fn first_strong_is_rtl(text: &str) -> bool {
+pub fn first_strong_is_rtl(text: &str) -> bool {
     text.chars()
         .find_map(|c| match bidi_class(c) {
             BidiClass::R | BidiClass::AL => Some(true),
@@ -201,9 +204,192 @@ fn move_selection(
     Some((start..end, extend && next < anchor))
 }
 
+/// The selection of a text box whose text has right-to-left letters, drawn by us (see [`selection_spans`]).
+///
+/// gpui-base paints a selection as one band from the x of its first byte to the x of its last (`layout_range_corners`,
+/// through `x_for_index`). In right-to-left text reading order runs the other way on the screen, so F2 on
+/// "מסמך חדש 2.png" lit only the "מ" beside ".png" although the whole name was selected (typing replaced all of it).
+/// This wraps the box: under it, the selected letters are lit where they are drawn, and the toolkit's band is made clear
+/// for that frame. Boxes without right-to-left letters are left to the toolkit as before.
+pub fn selection<E: IntoElement>(state: &Entity<InputState>, font_size: impl Into<AbsoluteLength>, input: E) -> RtlSelection {
+    RtlSelection { state: state.clone(), font_size: font_size.into(), child: input.into_any_element() }
+}
+
+pub struct RtlSelection {
+    state: Entity<InputState>,
+    /// The box's text size (the kit's box takes the size given to it, which its parent does not see).
+    font_size: AbsoluteLength,
+    child: AnyElement,
+}
+
+impl IntoElement for RtlSelection {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for RtlSelection {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        // (the box's own layout: this element adds none)
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        // (after the box's prepaint, which placed its text for this frame, and before its paint, so the band lies under the letters)
+        if let Some((bands, view)) = self.bands(window, cx) {
+            let color = gpui_kit::component::theme::Theme::global(cx).selection;
+            // (a long name scrolled in its box: only the part inside the box)
+            window.with_content_mask(Some(ContentMask { bounds: view }), |window| {
+                for band in bands {
+                    window.paint_quad(fill(band, color));
+                }
+            });
+            let style = kit_input_style(Hsla { a: 0.001, ..color }, cx);
+            self.state.update(cx, |s, _| s.set_editor_style(style));
+        }
+        self.child.paint(window, cx);
+    }
+}
+
+impl RtlSelection {
+    /// Where the selected letters are drawn, in window coordinates, and the box's text area; `None` leaves the
+    /// selection to the toolkit.
+    fn bands(&self, window: &mut Window, cx: &App) -> Option<(Vec<Bounds<Pixels>>, Bounds<Pixels>)> {
+        let s = self.state.read(cx);
+        let text = s.value();
+        let range = s.selected_range();
+        // (the toolkit shows a selection only in the active window and while the box or its menu has the keyboard)
+        if range.is_empty() || !has_rtl(&text) || !window.is_window_active() || !s.has_selection_focus(window, cx) {
+            return None;
+        }
+        // The caret of this frame gives the line's place (scroll and alignment included): the toolkit puts it at the
+        // line's origin plus `x_for_index(cursor)` of the same shaped line.
+        let caret = s.prepaint_caret_geometry()?;
+        let style = window.text_style();
+        let run = TextRun { len: text.len(), font: style.font(), color: style.color, background_color: None, underline: None, strikethrough: None };
+        let font_size = self.font_size.to_pixels(window.rem_size());
+        let line = window.text_system().shape_line(text, font_size, &[run], None);
+        let origin_x = caret.cursor_bounds().left() - line.x_for_index(s.cursor());
+        let top = caret.cursor_bounds().center().y - caret.line_height() / 2.;
+        let glyphs = line.runs.iter().flat_map(|r| r.glyphs.iter().map(|g| (g.index, g.position.x)));
+        let bands = selection_spans(glyphs, line.width, range)
+            .into_iter()
+            .map(|span| Bounds::new(point(origin_x + span.start, top), size(span.end - span.start, caret.line_height())))
+            .collect();
+        Some((bands, caret.input_bounds()))
+    }
+}
+
+/// The style gpui-component's `Input` gives its box on every render (gpui-component 0.9.0, `input.rs`), with another
+/// selection colour: gpui-base offers no way to read the style back, only to set all of it.
+fn kit_input_style(selection: Hsla, cx: &App) -> gpui_kit::base::input::InputEditorStyle {
+    let t = gpui_kit::component::theme::Theme::global(cx);
+    let hl = &t.highlight_theme;
+    gpui_kit::base::input::InputEditorStyle {
+        foreground: t.foreground,
+        muted_foreground: t.muted_foreground,
+        background: hl.style.editor_background.unwrap_or_else(|| t.input_background()),
+        border: t.border,
+        selection,
+        caret: t.caret,
+        diagnostics: gpui_kit::base::input::DiagnosticColors {
+            error: hl.style.status.error(cx),
+            warning: hl.style.status.warning(cx),
+            info: hl.style.status.info(cx),
+            hint: hl.style.status.hint(cx),
+        },
+        highlight_styles: hl.clone(),
+        editor_invisible: hl.style.editor_invisible,
+        editor_active_line: hl.style.editor_active_line,
+        editor_gutter_background: hl.style.editor_gutter_background,
+        // (a one-line box has nothing to fold)
+        fold_icon_renderer: None,
+    }
+}
+
+/// The x ranges (from the line's origin) where the glyphs of the byte range `range` are drawn, left to right, joined
+/// where they touch.
+///
+/// `glyphs` are the shaped line's (byte index, left x) pairs. A glyph reaches to the next glyph's left edge on the
+/// screen, or to the line's end: in a right-to-left run the shaper gives each glyph's left edge too, so this holds in
+/// both directions without knowing the runs' levels.
+fn selection_spans(glyphs: impl Iterator<Item = (usize, Pixels)>, width: Pixels, range: Range<usize>) -> Vec<Range<Pixels>> {
+    let glyphs: Vec<(usize, Pixels)> = glyphs.collect();
+    let mut edges: Vec<Pixels> = glyphs.iter().map(|(_, x)| *x).collect();
+    edges.push(width);
+    edges.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    edges.dedup();
+    let mut spans: Vec<Range<Pixels>> = glyphs
+        .iter()
+        .filter(|(index, _)| range.contains(index))
+        .map(|(_, x)| *x..edges.iter().copied().find(|e| e > x).unwrap_or(width))
+        .filter(|span| span.end > span.start)
+        .collect();
+    spans.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
+    let mut joined: Vec<Range<Pixels>> = Vec::with_capacity(spans.len());
+    for span in spans {
+        match joined.last_mut() {
+            Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
+            _ => joined.push(span),
+        }
+    }
+    joined
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::px;
+
+    /// (byte index, left x) of a line drawn with every glyph 10 px wide, given in the order the shaper lists them.
+    fn line(order: &[usize]) -> Vec<(usize, Pixels)> {
+        order.iter().enumerate().map(|(i, ix)| (*ix, px(10. * i as f32))).collect()
+    }
+
+    #[test]
+    fn a_right_to_left_name_is_lit_where_its_letters_are_drawn() {
+        // "אבג.png": the shaper lists the Hebrew run in reading order with its x running right to left
+        // (bytes 0, 2, 4 drawn at 20, 10, 0), then ".png" left to right
+        let glyphs = vec![(0, px(20.)), (2, px(10.)), (4, px(0.)), (6, px(30.)), (7, px(40.)), (8, px(50.)), (9, px(60.))];
+        // the name without its extension: all three letters, one band (the toolkit drew only the "א", 20..30)
+        assert_eq!(selection_spans(glyphs.clone().into_iter(), px(70.), 0..6), vec![px(0.)..px(30.)]);
+        // one letter in the middle: where it is drawn
+        assert_eq!(selection_spans(glyphs.clone().into_iter(), px(70.), 2..4), vec![px(10.)..px(20.)]);
+        // the last letter and the extension, side by side in reading order but apart on the screen: two bands
+        assert_eq!(selection_spans(glyphs.into_iter(), px(70.), 4..10), vec![px(0.)..px(10.), px(30.)..px(70.)]);
+    }
+
+    #[test]
+    fn a_left_to_right_name_keeps_one_band_from_start_to_end() {
+        let glyphs = line(&[0, 1, 2, 3, 4, 5]);
+        assert_eq!(selection_spans(glyphs.clone().into_iter(), px(60.), 0..3), vec![px(0.)..px(30.)]);
+        // the last glyph reaches the line's end
+        assert_eq!(selection_spans(glyphs.into_iter(), px(60.), 4..6), vec![px(40.)..px(60.)]);
+    }
+
+    #[test]
+    fn a_selection_split_by_the_screen_order_gives_two_bands() {
+        // "ab אב": bytes 3 and 5 are drawn in the reverse order, a selection of "b א" lies in two places
+        let glyphs = vec![(0, px(0.)), (1, px(10.)), (2, px(20.)), (3, px(40.)), (5, px(30.))];
+        assert_eq!(selection_spans(glyphs.into_iter(), px(50.), 1..5), vec![px(10.)..px(30.), px(40.)..px(50.)]);
+    }
 
     #[test]
     fn isolates_only_rtl_first_strong_display_text() {

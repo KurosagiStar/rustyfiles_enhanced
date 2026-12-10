@@ -92,6 +92,25 @@ impl<O: WindowOps> Driver<O> {
     }
 }
 
+/// Whether Explorer's taskbar window is there (Explorer runs as the shell, its taskbar maybe hidden by the dock).
+pub fn explorer_running() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    use windows::core::w;
+    unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_ok_and(|h| !h.0.is_null())
+}
+
+/// Explorer's own Show Desktop (what Win+D does there): every program goes, including those with no minimize box, whose window the
+/// desktop is put above. Done again, it brings them back. Only with Explorer as the shell; call from a thread of its own (COM).
+pub fn explorer_toggle_desktop() -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx};
+    use windows::Win32::UI::Shell::{IShellDispatch4, Shell};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let shell: IShellDispatch4 = CoCreateInstance(&Shell, None, CLSCTX_INPROC_SERVER)?;
+        shell.ToggleDesktop()
+    }
+}
+
 /// The real system. COMPILED, NEVER RUN: it would minimize and restore the user's windows.
 pub struct SystemOps;
 

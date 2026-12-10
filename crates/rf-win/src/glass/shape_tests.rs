@@ -260,9 +260,14 @@ fn the_backdrop_behind_a_shape_is_where_the_screen_has_it() {
         ] {
             let inside = draw(src, sw, sh, &geo(window, Some(shape), None, 24.0), &look, warp);
             let alone = draw(src, sw, sh, &geo(screen, None, None, 24.0), &look, warp);
+            // On a graphics card the two outermost pixels are left out: the refraction is steepest there, and the card's own float
+            // arithmetic moves a sample by a little (an AMD Radeon, integrated, driver 31.0.21925.1001: two pixels one in from the
+            // outline differed by 4, everything further in by 2 at most). WARP draws the same on every machine and is held to
+            // every pixel (1 at most there). A backdrop that moved would differ by 19 or more all over the sharp picture.
+            let rim = if warp { 0 } else { 2 };
             let mut worst = 0i32;
-            for y in 0..48u32 {
-                for x in 0..300u32 {
+            for y in rim..48 - rim {
+                for x in rim..300 - rim {
                     let a = px(&inside, window.2, 60 + x, 70 + y);
                     let b = px(&alone, 300, x, y);
                     for c in 0..4 {

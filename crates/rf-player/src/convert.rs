@@ -112,6 +112,31 @@ fn yuv<P: Plane>(frame: &Frame, y: &P, u: &P, v: &P, shifts: (u32, u32), c: &Coe
 /// `frame`'i `w`×`h` BGRA'ya çevirir (en-boy oranını çağıran korur).
 pub fn to_bgra(frame: &Frame, w: u32, h: u32) -> Vec<u8> {
     let (w, h) = (w.max(1), h.max(1));
+    // Shrinking: the converter below reads the 2×2 source pixels nearest to each output pixel, so
+    // past half size it skips rows and columns, and above it beats against fine detail (thin lines
+    // broke up and shimmered; a phone video in a 1440p screen's window is shown at 0.58). So a
+    // frame larger than the window is converted at its own size and a resampling filter that
+    // weighs every source pixel shrinks it.
+    let (iw, ih) = (frame.width.max(w), frame.height.max(h));
+    if (iw, ih) != (w, h) {
+        if let Some(small) = shrink(&convert(frame, iw, ih), (iw, ih), (w, h)) {
+            return small;
+        }
+    }
+    convert(frame, w, h)
+}
+
+/// `bgra` (`from` pixels) resampled to `to`, every source pixel weighed in.
+fn shrink(bgra: &[u8], from: (u32, u32), to: (u32, u32)) -> Option<Vec<u8>> {
+    use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer, images};
+    let src = images::ImageRef::new(from.0, from.1, bgra, PixelType::U8x4).ok()?;
+    let mut dst = images::Image::new(to.0, to.1, PixelType::U8x4);
+    let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::CatmullRom)).use_alpha(false);
+    Resizer::new().resize(&src, &mut dst, &options).ok()?;
+    Some(dst.into_vec())
+}
+
+fn convert(frame: &Frame, w: u32, h: u32) -> Vec<u8> {
     match &frame.planes {
         Planes::Yuv8 { planes, chroma, .. } => {
             let c = coeffs(frame, 8);
@@ -146,4 +171,38 @@ fn rgba(frame: &Frame, w: u32, h: u32, at: impl Fn(usize) -> [f32; 3] + Sync) ->
         }
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// A 4:2:0 frame of one pixel wide black and white columns.
+    fn stripes(w: u32, h: u32) -> Frame {
+        let mut f = Frame::yuv420_solid(w, h, 16, 128, 128);
+        if let Planes::Yuv8 { planes, .. } = &mut f.planes {
+            planes[0] = Arc::new((0..w * h).map(|i| if i % w % 2 == 0 { 16 } else { 235 }).collect());
+        }
+        f
+    }
+
+    #[test]
+    fn shrinking_averages_thin_lines_to_grey() {
+        // 0.375×: the columns are finer than the output's pixels, so every output pixel is an even
+        // mix of black and white (the 2×2 reads alone gave bands from black to white)
+        let out = to_bgra(&stripes(400, 200), 150, 75);
+        let row = &out[(37 * 150 * 4)..(38 * 150 * 4)];
+        let (lo, hi) = row.chunks_exact(4).skip(2).take(146).fold((255u8, 0u8), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
+        assert!(hi - lo < 24, "uneven grey: {lo}..{hi}");
+        assert!((100..156).contains(&lo), "not mid grey: {lo}");
+    }
+
+    #[test]
+    fn same_size_and_larger_keep_every_column() {
+        let out = to_bgra(&stripes(64, 8), 64, 8);
+        assert!(out[1] < 10 && out[5] > 245, "{} {}", out[1], out[5]);
+        assert_eq!(to_bgra(&stripes(64, 8), 128, 16).len(), 128 * 16 * 4);
+    }
 }

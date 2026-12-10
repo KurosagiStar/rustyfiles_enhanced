@@ -76,7 +76,7 @@ pub fn run() -> i32 {
 /// What the helper agrees to open: a file (not a device name or a pipe) given by a full path, of a container it reads.
 fn allowed(path: &Path) -> bool {
     path.is_absolute()
-        && crate::video_thumb::handles(path)
+        && crate::video_thumb::is_video_file(path)
         && !path.to_string_lossy().starts_with(r"\\.\")
         && !path.to_string_lossy().starts_with(r"\\?\GLOBALROOT")
         && std::fs::metadata(path).is_ok_and(|m| m.is_file())

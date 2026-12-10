@@ -47,9 +47,14 @@ fn resize(win: &VideoWindow, w: i32, h: i32) {
     }
 }
 
-/// The background as the GPU writes it (0.5 may become 127 or 128).
-fn bg8() -> [u8; 3] {
-    [(BG[0] * 255.0) as u8, (BG[1] * 255.0) as u8, (BG[2] * 255.0) as u8]
+/// Whether a colour is the background as the GPU writes it: 0.5 is 127.5, which one card rounds to
+/// 127 and another to 128 (an AMD Radeon writes 128), so each channel may be half a step off.
+fn is_bg(c: &[f64]) -> bool {
+    (0..3).all(|i| (c[i] - BG[i] as f64 * 255.0).abs() <= 0.5)
+}
+
+fn px(c: &[u8]) -> [f64; 3] {
+    [c[0] as f64, c[1] as f64, c[2] as f64]
 }
 
 fn run(clip: &Path) {
@@ -64,10 +69,10 @@ fn run(clip: &Path) {
     let c = win.capture().unwrap();
     assert_eq!((c.width, c.height), (640, 480));
     for (x, y) in [(0, 0), (639, 0), (320, 30), (0, 59), (639, 479), (320, 450), (10, 420 + 1)] {
-        assert_eq!(&c.pixel(x, y)[..3], &bg8(), "bar pixel at {x},{y}");
+        assert!(is_bg(&px(&c.pixel(x, y))), "bar pixel at {x},{y}: {:?}", c.pixel(x, y));
     }
     let picture_rows = (60..420).map(|y| c.mean(0, y, 640, 1)).collect::<Vec<_>>();
-    assert!(picture_rows.iter().all(|m| m != &[bg8()[0] as f64, bg8()[1] as f64, bg8()[2] as f64]), "the bars reach into the picture");
+    assert!(picture_rows.iter().all(|m| !is_bg(m)), "the bars reach into the picture");
     let mid = c.mean(300, 200, 40, 40);
     assert!(mid.iter().any(|&v| v > 5.0), "the picture is black: {mid:?}");
 
@@ -98,9 +103,9 @@ fn run(clip: &Path) {
     let c3 = win.capture().unwrap();
     assert_eq!((c3.width, c3.height), (300, 600));
     // 16:9 in a tall window: 169 px picture band in the middle (rows 215..385)
-    assert_eq!(&c3.pixel(150, 100)[..3], &bg8());
-    assert_eq!(&c3.pixel(150, 500)[..3], &bg8());
-    assert_ne!(&c3.pixel(150, 300)[..3], &bg8());
+    assert!(is_bg(&px(&c3.pixel(150, 100))), "{:?}", c3.pixel(150, 100));
+    assert!(is_bg(&px(&c3.pixel(150, 500))), "{:?}", c3.pixel(150, 500));
+    assert!(!is_bg(&px(&c3.pixel(150, 300))), "{:?}", c3.pixel(150, 300));
     eprintln!("resized to 300x600: capture {}x{}, bars and picture as expected", c3.width, c3.height);
 
     // play again from the pause: pictures keep coming

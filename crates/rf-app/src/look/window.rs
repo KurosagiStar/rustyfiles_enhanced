@@ -48,6 +48,8 @@ pub(crate) fn hwnd_of(window: &Window) -> isize {
 
 pub struct LookWindow {
     pub(crate) path: PathBuf,
+    /// The second file when two are compared (`path` is then the left one).
+    pub(crate) other: Option<PathBuf>,
     pub(crate) title: SharedString,
     pub(crate) pinned: bool,
     pub(crate) topmost: bool,
@@ -227,6 +229,7 @@ impl LookWindow {
         let title = file_title(&path);
         let mut v = Self {
             path,
+            other: None,
             title,
             pinned: false,
             topmost,
@@ -260,6 +263,13 @@ impl LookWindow {
         self.viewer.cleanup();
         self._loading = None;
         self.busy = false;
+        // two files: the comparison reads them off the UI thread itself, wherever they are
+        if let Some(other) = &self.other {
+            let (viewer, prepared) = super::viewers::compare::open(&self.path, other, cx);
+            self.viewer = viewer;
+            self.apply(prepared, resize, window, cx);
+            return;
+        }
         if rf_win::drives::slow_to_read(&self.path) {
             self.load_in_background(resize, window, cx);
             return;
@@ -375,6 +385,14 @@ impl LookWindow {
 
     pub(crate) fn set_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.path = path;
+        self.other = None;
+        self.reload_viewer(true, window, cx);
+    }
+
+    /// Shows two files side by side; the next `set_path` goes back to one.
+    pub(crate) fn set_pair(&mut self, left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.path = left;
+        self.other = Some(right);
         self.reload_viewer(true, window, cx);
     }
 
@@ -622,8 +640,10 @@ impl LookWindow {
             .id("look-content")
             .size_full()
             // dosyayı pencereden sürükleyip bırakma (Explorer'a, masaüstüne…)
-            .on_mouse_down(MouseButton::Left, cx.listener(|v, ev: &MouseDownEvent, _, _| {
-                v.drag_from = (v.drag_by_body && ev.click_count == 1).then_some(ev.position);
+            .on_mouse_down(MouseButton::Left, cx.listener(|v, ev: &MouseDownEvent, window, cx| {
+                // a press on text that can be selected (Markdown, an e-mail) selects it: the drag is not the file's
+                let on_text = gpui_kit::base::TextSelection::is_selectable_at(ev.position, window, cx);
+                v.drag_from = (v.drag_by_body && ev.click_count == 1 && !on_text).then_some(ev.position);
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|v, _: &MouseUpEvent, _, _| v.drag_from = None))
             .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, _, _| {
@@ -674,6 +694,9 @@ impl Render for LookWindow {
             .text_color(p.text)
             .when(!overlay, |d| d.bg(p.window_bg))
             .when_some(cx.global::<LookSettings>().look_backdrop_color, |d, c| d.bg(rgb(c)))
+            // where the window's text selection lives: without it, text the toolkit draws as selectable cannot be selected (the
+            // file manager's windows have it from the toolkit's Root, which this window does not use)
+            .child(gpui_kit::base::TextSelectionLayer)
             .on_mouse_move(cx.listener(|v, ev: &MouseMoveEvent, window, cx| v.pointer_moved(ev.position, window, cx)))
             .on_key_down(cx.listener(|v, ev: &KeyDownEvent, window, cx| {
                 let k = ev.keystroke.key.as_str();
@@ -681,6 +704,17 @@ impl Render for LookWindow {
                 if m.control || m.alt || m.shift || m.platform {
                     if v.viewer.on_key(k, m, window, cx) {
                         cx.notify();
+                    } else if k == "c" && m.control && !m.alt && !m.shift && !m.platform {
+                        // Ctrl+C copies what is selected in the text the toolkit draws (Markdown, an e-mail); the toolkit's own Ctrl+C
+                        // works only while that text has the keyboard focus, which this window's own focus can take back (when it comes to the
+                        // front, for one)
+                        use gpui_kit::base::TextSelection;
+                        if TextSelection::has_selection(window, cx) {
+                            let text = TextSelection::selected_text(window, cx);
+                            if !text.is_empty() {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            }
+                        }
                     }
                     return;
                 }

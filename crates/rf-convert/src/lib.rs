@@ -8,14 +8,30 @@
 //!
 //! Step 1 is pictures. What it does not do yet, on purpose and said in the interface where it matters:
 //! * camera RAW files are read whole by the system's RAW codec only, and fail without it (never from the small preview inside);
-//! * an animated GIF or WebP gives its first frame;
-//! * 8 bits a channel: a 16-bit or HDR picture loses depth, and colour profiles and EXIF are not carried over (the platform hands
-//!   the picture upright, so nothing ends up turned);
-//! * WebP is written without loss only: there is no lossy WebP encoder in pure Rust.
+//! * an animation keeps its frames only between GIF, APNG (a PNG) and WebP ([`picture_more`]); AVIF animation and the others give
+//!   the first frame;
+//! * 8 bits a channel, except a 16-bit PNG or TIFF written as PNG or TIFF (`picture_more::read_deep`); colour profiles are not
+//!   carried over, EXIF only when asked for ([`Metadata`]; the platform hands the picture upright, so nothing ends up turned);
+//! * WebP is lossy (the `webp-lossy` crate) below quality 100 and lossless at 100; AVIF is written by rav1e (slow for a big photo).
 
+pub mod audio;
+pub mod doc;
+mod doc_read;
+mod doc_write;
+pub mod pdf;
+pub mod picture_more;
+pub mod table;
+mod table_out;
 pub mod text;
+pub mod video;
 
+pub use picture_more::{Deep, Frame, Metadata, encode_animation, encode_deep, holds_animation, prepare_exif, read_deep, read_exif};
+pub use table::{TableFormat, TableOptions, convert_table_file, table_targets};
+pub use audio::{AudioFormat, AudioOptions, audio_targets, is_audio};
+pub use doc::{Block, Converted, DocFormat, Document, convert_document_file, document_targets, is_document_source, natural_cmp};
+pub use pdf::PicturePdf;
 pub use text::{TextFormat, convert_text_file, text_targets};
+pub use video::{Encoders, VideoJob, VideoOptions, VideoQuality, VideoTarget, is_video, video_targets};
 
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
@@ -29,6 +45,7 @@ pub enum PictureFormat {
     Png,
     Jpeg,
     Webp,
+    Avif,
     Jxl,
     Bmp,
     Tiff,
@@ -39,7 +56,7 @@ pub enum PictureFormat {
 
 impl PictureFormat {
     /// Every target, in the order the interface shows them: the ones asked for most first.
-    pub const ALL: [PictureFormat; 9] = [Self::Jpeg, Self::Png, Self::Webp, Self::Jxl, Self::Tiff, Self::Bmp, Self::Gif, Self::Ico, Self::Qoi];
+    pub const ALL: [PictureFormat; 10] = [Self::Jpeg, Self::Png, Self::Webp, Self::Avif, Self::Jxl, Self::Tiff, Self::Bmp, Self::Gif, Self::Ico, Self::Qoi];
 
     /// The extension a file of this format gets, without the dot.
     pub fn ext(self) -> &'static str {
@@ -47,6 +64,7 @@ impl PictureFormat {
             Self::Png => "png",
             Self::Jpeg => "jpg",
             Self::Webp => "webp",
+            Self::Avif => "avif",
             Self::Jxl => "jxl",
             Self::Bmp => "bmp",
             Self::Tiff => "tif",
@@ -62,6 +80,7 @@ impl PictureFormat {
             Self::Png => "PNG",
             Self::Jpeg => "JPEG",
             Self::Webp => "WebP",
+            Self::Avif => "AVIF",
             Self::Jxl => "JPEG XL",
             Self::Bmp => "BMP",
             Self::Tiff => "TIFF",
@@ -77,6 +96,7 @@ impl PictureFormat {
             "png" => Self::Png,
             "jpg" | "jpeg" | "jpe" | "jfif" => Self::Jpeg,
             "webp" => Self::Webp,
+            "avif" => Self::Avif,
             "jxl" => Self::Jxl,
             "bmp" | "dib" => Self::Bmp,
             "tif" | "tiff" => Self::Tiff,
@@ -87,9 +107,10 @@ impl PictureFormat {
         })
     }
 
-    /// Whether the format throws detail away to be small ([`PictureOptions::quality`] matters for these only).
+    /// Whether the format throws detail away to be small ([`PictureOptions::quality`] matters for these only). WebP is both: a quality
+    /// of 100 writes it without loss, anything lower with loss.
     pub fn lossy(self) -> bool {
-        matches!(self, Self::Jpeg | Self::Jxl)
+        matches!(self, Self::Jpeg | Self::Jxl | Self::Webp | Self::Avif)
     }
 
     /// Whether a file of this format can be see-through. The others get the picture on [`PictureOptions::background`].
@@ -100,8 +121,6 @@ impl PictureFormat {
     /// The longest side the format (or its use) allows; a bigger picture is fitted into it.
     fn max_side(self) -> Option<u32> {
         match self {
-            // an icon file holds pictures of up to 256 pixels
-            Self::Ico => Some(256),
             Self::Gif | Self::Jpeg => Some(65_535),
             Self::Webp => Some(16_383),
             _ => None,
@@ -110,7 +129,7 @@ impl PictureFormat {
 }
 
 /// The extensions (lower case, no dot) of pictures the converter takes, beside the targets' own and the camera RAW files.
-const OTHER_PICTURES: &[&str] = &["heic", "heif", "avif", "tga", "dds", "exr", "hdr", "pnm", "pbm", "pgm", "ppm", "svg", "psd"];
+const OTHER_PICTURES: &[&str] = &["heic", "heif", "tga", "dds", "exr", "hdr", "pnm", "pbm", "pgm", "ppm", "svg", "svgz", "psd"];
 
 /// Camera RAW files: taken as sources, read whole by the platform's RAW codec only (on Windows its "Raw Image Extension"), never from
 /// the small preview inside them, which would make a small picture and call it a conversion. The same list as the viewer's.
@@ -161,11 +180,15 @@ pub struct PictureOptions {
     pub max_side: Option<u32>,
     /// What shows through where the picture is see-through, for a format that cannot be (JPEG, BMP).
     pub background: [u8; 3],
+    /// What of the source's EXIF goes into the result (JPEG, PNG and WebP hold it; the others get none).
+    pub metadata: Metadata,
+    /// An animated source gives its first frame only, also to a format that could hold them all.
+    pub first_frame_only: bool,
 }
 
 impl Default for PictureOptions {
     fn default() -> Self {
-        Self { quality: 90, max_side: None, background: [255, 255, 255] }
+        Self { quality: 90, max_side: None, background: [255, 255, 255], metadata: Metadata::Remove, first_frame_only: false }
     }
 }
 
@@ -225,6 +248,11 @@ fn fitted(w: u32, h: u32, max: u32) -> (u32, u32) {
 
 /// Encodes `picture` as a file of `format`. The bytes are the whole file.
 pub fn encode_picture(picture: Picture<'_>, format: PictureFormat, options: &PictureOptions) -> anyhow::Result<Vec<u8>> {
+    encode_picture_with(picture, format, options, None)
+}
+
+/// [`encode_picture`] with the source's EXIF note (made ready by [`prepare_exif`]) for the formats that hold one: JPEG, PNG, WebP.
+pub fn encode_picture_with(picture: Picture<'_>, format: PictureFormat, options: &PictureOptions, exif: Option<&[u8]>) -> anyhow::Result<Vec<u8>> {
     picture.check()?;
     // the size: what was asked for, inside what the format allows
     let limit = match (options.max_side, format.max_side()) {
@@ -253,10 +281,29 @@ pub fn encode_picture(picture: Picture<'_>, format: PictureFormat, options: &Pic
     match format {
         PictureFormat::Png => {
             use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-            PngEncoder::new_with_quality(&mut out, CompressionType::Default, FilterType::Adaptive).write_image(&pixels, w, h, color)?
+            let mut enc = PngEncoder::new_with_quality(&mut out, CompressionType::Default, FilterType::Adaptive);
+            if let Some(x) = exif {
+                let _ = enc.set_exif_metadata(x.to_vec());
+            }
+            enc.write_image(&pixels, w, h, color)?
         }
-        PictureFormat::Jpeg => image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, options.quality.clamp(1, 100)).write_image(&pixels, w, h, color)?,
-        PictureFormat::Webp => image::codecs::webp::WebPEncoder::new_lossless(&mut out).write_image(&pixels, w, h, color)?,
+        PictureFormat::Jpeg => {
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, options.quality.clamp(1, 100));
+            if let Some(x) = exif {
+                let _ = enc.set_exif_metadata(x.to_vec());
+            }
+            enc.write_image(&pixels, w, h, color)?
+        }
+        // (quality 100 is the lossless WebP; below it the lossy one, which the image crate cannot write)
+        PictureFormat::Webp if options.quality >= 100 => {
+            let mut enc = image::codecs::webp::WebPEncoder::new_lossless(&mut out);
+            if let Some(x) = exif {
+                let _ = enc.set_exif_metadata(x.to_vec());
+            }
+            enc.write_image(&pixels, w, h, color)?
+        }
+        PictureFormat::Webp => out = picture_more::webp_lossy(w, h, rgba, solid, options.quality, exif)?,
+        PictureFormat::Avif => out = picture_more::avif(w, h, &pixels, color, options.quality)?,
         PictureFormat::Jxl => {
             // (our own encoder takes RGBA and is told whether the alpha means anything)
             out = rf_jxl::encode(w, h, rgba, !solid, options.quality.clamp(1, 100) as f32).map_err(|e| anyhow::anyhow!("JPEG XL: {e:?}"))?
@@ -269,7 +316,7 @@ pub fn encode_picture(picture: Picture<'_>, format: PictureFormat, options: &Pic
             out = sink.into_inner();
         }
         PictureFormat::Gif => image::codecs::gif::GifEncoder::new(&mut out).encode(&pixels, w, h, color)?,
-        PictureFormat::Ico => image::codecs::ico::IcoEncoder::new(&mut out).write_image(&pixels, w, h, color)?,
+        PictureFormat::Ico => out = picture_more::ico(w, h, rgba, options.max_side)?,
         PictureFormat::Qoi => image::codecs::qoi::QoiEncoder::new(&mut out).write_image(&pixels, w, h, color)?,
     }
     ensure!(!out.is_empty(), "the {} encoder wrote nothing", format.label());
@@ -359,13 +406,24 @@ mod tests {
         let rgba = sample(w, h, true);
         for f in PictureFormat::ALL {
             let bytes = encode_picture(Picture { width: w, height: h, rgba: &rgba }, f, &PictureOptions::default()).unwrap_or_else(|e| panic!("{}: {e:#}", f.label()));
+            if f == PictureFormat::Avif {
+                // (no AVIF reader here: its size is in the "ispe" box)
+                let at = bytes.windows(4).position(|b| b == b"ispe").expect("the size box") + 8;
+                assert_eq!((u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()), u32::from_be_bytes(bytes[at + 4..at + 8].try_into().unwrap())), (w, h));
+                continue;
+            }
             if f == PictureFormat::Jxl {
                 let img = jxl_oxide::JxlImage::builder().read(Cursor::new(&bytes)).expect("our JPEG XL file opens in the reference decoder");
                 assert_eq!((img.width(), img.height()), (w, h));
                 continue;
             }
             let back = image::load_from_memory(&bytes).unwrap_or_else(|e| panic!("{} does not read back: {e}", f.label()));
-            assert_eq!((back.width(), back.height()), (w, h), "{}", f.label());
+            // (an icon is square: the picture sits in the middle of it)
+            let want = if f == PictureFormat::Ico { (w.max(h), w.max(h)) } else { (w, h) };
+            assert_eq!((back.width(), back.height()), want, "{}", f.label());
+            if f == PictureFormat::Ico {
+                continue;
+            }
             let px = back.to_rgba8();
             // the see-through corner stays see-through where the format can; on white where it cannot
             let corner = px.get_pixel(2, 2).0;
@@ -382,8 +440,9 @@ mod tests {
     fn the_formats_without_loss_give_the_same_pixels_back() {
         let (w, h) = (33, 17);
         let rgba = sample(w, h, false);
+        // (WebP is lossless at quality 100)
         for f in [PictureFormat::Png, PictureFormat::Webp, PictureFormat::Bmp, PictureFormat::Tiff, PictureFormat::Qoi] {
-            let bytes = encode_picture(Picture { width: w, height: h, rgba: &rgba }, f, &PictureOptions::default()).unwrap();
+            let bytes = encode_picture(Picture { width: w, height: h, rgba: &rgba }, f, &PictureOptions { quality: 100, ..Default::default() }).unwrap();
             assert_eq!(image::load_from_memory(&bytes).unwrap().to_rgba8().into_raw(), rgba, "{}", f.label());
         }
     }
@@ -397,7 +456,7 @@ mod tests {
         let rgba = sample(w, h, false);
         let ico = encode_picture(Picture { width: w, height: h, rgba: &rgba }, PictureFormat::Ico, &PictureOptions::default()).unwrap();
         let back = image::load_from_memory(&ico).unwrap();
-        assert_eq!((back.width(), back.height()), (256, 128), "an icon file holds 256 pixels at most");
+        assert_eq!((back.width(), back.height()), (256, 256), "an icon file holds 256 pixels at most, on a square");
         let small = encode_picture(Picture { width: w, height: h, rgba: &rgba }, PictureFormat::Png, &PictureOptions { max_side: Some(60), ..Default::default() }).unwrap();
         let back = image::load_from_memory(&small).unwrap();
         assert_eq!((back.width(), back.height()), (60, 30));

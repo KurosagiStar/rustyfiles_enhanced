@@ -128,12 +128,40 @@ pub fn drop_result(kinds: &[Kind], from: usize, to: usize, outside: bool) -> Lan
     }
 }
 
-/// Changes the island's model for a drop: the pin list (`pins`, one pin per pinned item, in the items' order) or the remembered order of the
-/// running apps (`seen`, the group keys). `items` are the island's items as they were drawn. False when nothing could be changed (a drop
-/// of nothing, an app that cannot be pinned): the model is then as it was.
+/// The place in the pin list of each pinned item the island shows, left to right. The island's pinned items are the pins in their order
+/// (`model::merge` makes one of each, with the pin's name and start), some of them left out: the ones not running while the left island
+/// shows those (Settings › Dock), the ones the user hid (`model::shape`). A drop is told in the island's places and the pin list is
+/// changed in its own: a place of the island taken for a place of the list moved another pin (a profile of Chrome dropped in front of
+/// another moved the idle pin between them, and the island showed the same order again).
+fn pin_places(items: &[DockItem], pins: &[PinnedApp]) -> Vec<usize> {
+    let mut shown = items.iter().filter_map(|i| if let DockItem::App(a) = i { a.pinned.then_some(a) } else { None }).peekable();
+    let mut places = Vec::new();
+    for (ix, pin) in pins.iter().enumerate() {
+        if shown.peek().is_some_and(|a| a.name == pin.name && a.launch.as_ref() == Some(&pin.launch)) {
+            shown.next();
+            places.push(ix);
+        }
+    }
+    places
+}
+
+/// A drop told in the island's places, told in the pin list's (see [`pin_places`]); the same drop when the island shows every pin.
+fn in_pin_list(landing: Landing, items: &[DockItem], pins: &[PinnedApp]) -> Landing {
+    let places = pin_places(items, pins);
+    let place = |n: usize| places.get(n).copied().unwrap_or(pins.len());
+    match landing {
+        Landing::MovePinned { from, to } => Landing::MovePinned { from: place(from), to: place(to) },
+        Landing::Pin { from, at } => Landing::Pin { from, at: place(at) },
+        other => other,
+    }
+}
+
+/// Changes the island's model for a drop: the pin list (`pins`, the pins the island was made from; it may show only some, see
+/// [`pin_places`]) or the remembered order of the running apps (`seen`, the group keys). `items` are the island's items as they were
+/// drawn. False when nothing could be changed (a drop of nothing, an app that cannot be pinned): the model is then as it was.
 pub fn apply_landing(landing: Landing, items: &[DockItem], pins: &mut Vec<PinnedApp>, seen: &mut Vec<String>) -> bool {
     let pinned = items.iter().take_while(|i| matches!(i, DockItem::App(a) if a.pinned)).count();
-    match landing {
+    match in_pin_list(landing, items, pins) {
         Landing::MovePinned { from, to } if from < pins.len() && to < pins.len() => {
             move_item(pins, from, to);
             true
@@ -198,10 +226,11 @@ impl RightGuard {
 }
 
 /// The places of the pinned apps after a drop, for the pin file (by position among the pinned apps, see `rf_win::dock::pinorder`), when
-/// the drop changes the pin list; `pin_count` is how many pins the island showed. `None` for a drop that does not touch the file: the
+/// the drop changes the pin list; `pins` are the pins the island was made from (see [`pin_places`]). `None` for a drop that does not touch the file: the
 /// running apps' order is the island's own, kept in memory for the session, and writing nothing for it also asks the shell for nothing.
-pub fn placed(landing: Landing, items: &[DockItem], pin_count: usize) -> Option<Vec<Placed>> {
-    match landing {
+pub fn placed(landing: Landing, items: &[DockItem], pins: &[PinnedApp]) -> Option<Vec<Placed>> {
+    let pin_count = pins.len();
+    match in_pin_list(landing, items, pins) {
         Landing::MovePinned { from, to } if from < pin_count && to < pin_count => {
             let mut order: Vec<usize> = (0..pin_count).collect();
             move_item(&mut order, from, to);
@@ -830,23 +859,24 @@ mod tests {
     #[test]
     fn only_a_drop_that_changes_the_pins_is_told_to_the_file_and_it_is_told_by_position() {
         let items = model_items();
+        let pins = vec![pin_of("a"), pin_of("b")];
         let positions = |p: Option<Vec<Placed>>| -> Vec<String> {
             p.unwrap().iter().map(|x| match x {
                 Placed::Existing(i) => i.to_string(),
                 Placed::New(a) => a.name.clone(),
             }).collect()
         };
-        assert_eq!(positions(placed(Landing::MovePinned { from: 0, to: 1 }, &items, 2)), ["1", "0"]);
-        assert_eq!(positions(placed(Landing::MovePinned { from: 1, to: 0 }, &items, 2)), ["1", "0"]);
+        assert_eq!(positions(placed(Landing::MovePinned { from: 0, to: 1 }, &items, &pins)), ["1", "0"]);
+        assert_eq!(positions(placed(Landing::MovePinned { from: 1, to: 0 }, &items, &pins)), ["1", "0"]);
         // a running app dropped between the pinned ones is pinned there (item 2 is the running x)
-        assert_eq!(positions(placed(Landing::Pin { from: 2, at: 1 }, &items, 2)), ["0", "X", "1"]);
-        assert_eq!(positions(placed(Landing::Pin { from: 3, at: 0 }, &items, 2)), ["Y", "0", "1"]);
+        assert_eq!(positions(placed(Landing::Pin { from: 2, at: 1 }, &items, &pins)), ["0", "X", "1"]);
+        assert_eq!(positions(placed(Landing::Pin { from: 3, at: 0 }, &items, &pins)), ["Y", "0", "1"]);
         // the running apps' order is the island's own, and nothing at all changes nothing
-        assert!(placed(Landing::MoveRunning { from: 2, to: 3 }, &items, 2).is_none());
-        assert!(placed(Landing::Nothing, &items, 2).is_none());
+        assert!(placed(Landing::MoveRunning { from: 2, to: 3 }, &items, &pins).is_none());
+        assert!(placed(Landing::Nothing, &items, &pins).is_none());
         // a pin that is not there, an item that is not an app
-        assert!(placed(Landing::MovePinned { from: 0, to: 5 }, &items, 2).is_none());
-        assert!(placed(Landing::Pin { from: 4, at: 0 }, &items, 2).is_none(), "the separator is not an app");
+        assert!(placed(Landing::MovePinned { from: 0, to: 5 }, &items, &pins).is_none());
+        assert!(placed(Landing::Pin { from: 4, at: 0 }, &items, &pins).is_none(), "the separator is not an app");
     }
 
     #[test]
@@ -867,7 +897,7 @@ mod tests {
         d.moved(70.0, 50.0, glass(), &s, NOW);
         let end = d.finish(true, &s, NOW);
         let (mut p2, mut seen) = (pins.clone(), Vec::new());
-        let placed_order = placed(end.drop, &items, 2).unwrap();
+        let placed_order = placed(end.drop, &items, &pins).unwrap();
         assert!(apply_landing(end.drop, &items, &mut p2, &mut seen));
         let mut f = file_of(&pins);
         assert!(f.apply_order(&placed_order, &["a".to_string(), "b".to_string()], |_| true));
@@ -878,12 +908,48 @@ mod tests {
         d.moved(66.0, 50.0, glass(), &s, NOW);
         let end = d.finish(true, &s, NOW);
         let (mut p3, mut seen) = (pins.clone(), Vec::new());
-        let placed_order = placed(end.drop, &items, 2).unwrap();
+        let placed_order = placed(end.drop, &items, &pins).unwrap();
         assert!(apply_landing(end.drop, &items, &mut p3, &mut seen));
         let mut f = file_of(&pins);
         assert!(f.apply_order(&placed_order, &["a".to_string(), "b".to_string()], |_| true));
         assert_eq!(names(&f), p3.iter().map(|p| p.name.to_lowercase()).collect::<Vec<_>>());
         assert_eq!(names(&f), ["a", "x", "b"]);
+    }
+
+/// The middle island of a dock whose idle pins are shown by the left island (Settings › Dock, `dock_pins_left`).
+    fn middle_without_idle_pins(pins: &[rf_win::dock::PinnedApp], groups: Vec<(String, Vec<rf_win::tasklist::Task>)>) -> Vec<DockItem> {
+        let mut items = rf_win::dock::model::merge(pins, groups, 0);
+        items.retain(|i| !matches!(i, DockItem::App(a) if a.pinned && !a.running()));
+        items
+    }
+
+    #[test]
+    fn a_pinned_app_moves_past_another_with_an_idle_pin_between_them_on_the_left_island() {
+        // pins a, b, c; b is not running, so the left island shows it and the middle island's pinned places are a and c. Measured on a
+        // dock with two Chrome profiles pinned and an idle WebStorm pinned between them: c dropped in front of a moved b instead, and the
+        // island showed the same order again.
+        let pins = vec![pin_of("a"), pin_of("b"), pin_of("c")];
+        let groups = || vec![running("a", 1), running("c", 3)];
+        let items = middle_without_idle_pins(&pins, groups());
+        assert_eq!(names(&items), ["a*", "c*"]);
+        let (mut moved, mut seen) = (pins.clone(), Vec::new());
+        assert!(apply_landing(Landing::MovePinned { from: 1, to: 0 }, &items, &mut moved, &mut seen));
+        assert_eq!(names(&middle_without_idle_pins(&moved, groups())), ["c*", "a*"]);
+        // and the other way: a carried behind c
+        let mut moved = pins.clone();
+        assert!(apply_landing(Landing::MovePinned { from: 0, to: 1 }, &items, &mut moved, &mut seen));
+        assert_eq!(names(&middle_without_idle_pins(&moved, groups())), ["c*", "a*"]);
+        // the file is told the same order, and the idle pin keeps its place among the others
+        let mut f = rf_win::dock::ownpins::PinFile::default();
+        f.seed(&pins);
+        assert!(f.apply_order(&placed(Landing::MovePinned { from: 0, to: 1 }, &items, &pins).unwrap(), &["a".into(), "b".into(), "c".into()], |_| true));
+        assert_eq!(f.pins.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), moved.iter().map(|p| p.name.as_str()).collect::<Vec<_>>());
+        // a running app dropped between them is pinned between them, not next to the idle pin
+        let groups = || vec![running("a", 1), running("c", 3), running("x", 4)];
+        let items = middle_without_idle_pins(&pins, groups());
+        let mut pinned = pins.clone();
+        assert!(apply_landing(Landing::Pin { from: 2, at: 1 }, &items, &mut pinned, &mut seen));
+        assert_eq!(names(&middle_without_idle_pins(&pinned, groups())), ["a*", "x*", "c*"]);
     }
 
     /// The bell is held while an icon is carried, so the slots differ in width (68 under the pointer's place at pick-up down to 44).

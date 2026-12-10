@@ -3,9 +3,10 @@
 //! nothing here changes any window.
 //!
 //! A window is a task when it is visible, not cloaked by DWM (other virtual desktops, suspended
-//! UWP frames), and either has no owner and isn't a tool window, or asks for a taskbar button
-//! with `WS_EX_APPWINDOW`. Windows are grouped by their AppUserModelID, or by their program
-//! when they have none — as Explorer groups them.
+//! UWP frames), top-level (not a window another program has parented into itself), and either
+//! has no owner and isn't a tool window, or asks for a taskbar button with `WS_EX_APPWINDOW`.
+//! Windows are grouped by their AppUserModelID, or by their program when they have none — as
+//! Explorer groups them.
 
 use std::path::PathBuf;
 
@@ -13,8 +14,8 @@ use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumWindows, GA_PARENT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetDesktopWindow, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -107,6 +108,17 @@ fn cloaked(h: HWND) -> bool {
     unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut v as *mut u32 as *mut _, 4) }.is_ok() && v != 0
 }
 
+/// Whether the window is top-level: its parent chain ends at the desktop. A program that embeds a browser view into its own window
+/// (`SetParent`, as WeChat does with its article view) leaves the view a popup by style, visible and ownerless, but no longer a window
+/// Explorer gives a taskbar button. It stops appearing in `EnumWindows` then, yet a window met during the moment it was opened is
+/// still checked through `KNOWN`: without this it stayed in the dock, a second icon of WeChat's web engine - which sometimes appeared
+/// next to WeChat and sometimes did not, depending on whether the view was seen before it was embedded.
+fn top_level(h: HWND) -> bool {
+    // GA_PARENT does not follow owners: an owned top-level window answers with the desktop too
+    let parent = unsafe { GetAncestor(h, GA_PARENT) };
+    parent.is_invalid() || parent == unsafe { GetDesktopWindow() }
+}
+
 fn title(h: HWND) -> String {
     let n = unsafe { GetWindowTextLengthW(h) };
     if n <= 0 {
@@ -168,7 +180,7 @@ fn identity_of(h: HWND) -> (Option<String>, Option<Relaunch>) {
 
 fn task_of(h: HWND) -> Option<Task> {
     unsafe {
-        if !IsWindowVisible(h).as_bool() {
+        if !IsWindowVisible(h).as_bool() || !top_level(h) {
             return None;
         }
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
@@ -345,11 +357,14 @@ impl Drop for TaskWatch {
 
 fn classify(event: u32, c: &mut Changes) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
-        EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+        EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_PARENTCHANGE, EVENT_OBJECT_SHOW,
+        EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
     };
     match event {
-        EVENT_OBJECT_CREATE | EVENT_OBJECT_DESTROY | EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED => c.list = true,
+        // a parent change: a window embedded into another is no longer a task (see `top_level`), and one unembedded is one again
+        EVENT_OBJECT_CREATE | EVENT_OBJECT_DESTROY | EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED | EVENT_OBJECT_PARENTCHANGE => {
+            c.list = true
+        }
         EVENT_OBJECT_NAMECHANGE => c.titles = true,
         EVENT_SYSTEM_FOREGROUND | EVENT_SYSTEM_MINIMIZESTART | EVENT_SYSTEM_MINIMIZEEND => c.active = true,
         _ => {}
@@ -361,8 +376,8 @@ fn classify(event: u32, c: &mut Changes) {
 pub fn watch(on_change: impl Fn(Changes) + Send + 'static) -> anyhow::Result<TaskWatch> {
     use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
     use windows::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
-        EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GetMessageW, MSG, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+        DispatchMessageW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_PARENTCHANGE, EVENT_OBJECT_UNCLOAKED,
+        EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, GetMessageW, MSG, TranslateMessage, WINEVENT_OUTOFCONTEXT,
     };
     let (tx, rx): (Sender<u32>, Receiver<u32>) = std::sync::mpsc::channel();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<u32>();
@@ -374,6 +389,7 @@ pub fn watch(on_change: impl Fn(Changes) + Send + 'static) -> anyhow::Result<Tas
             (EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE),
             (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+            (EVENT_OBJECT_PARENTCHANGE, EVENT_OBJECT_PARENTCHANGE),
         ];
         let hooks: Vec<_> = ranges.iter().map(|&(a, b)| unsafe { SetWinEventHook(a, b, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT) }).collect();
         let _ = ready_tx.send(unsafe { windows::Win32::System::Threading::GetCurrentThreadId() });
@@ -493,6 +509,43 @@ mod tests {
         assert!(listed, "and it is a task");
         assert!(latency < Duration::from_millis(500), "reported after {latency:?}");
         eprintln!("new window reported after {latency:?}");
+    }
+
+    #[test]
+    fn a_window_parented_into_another_is_not_a_task() {
+        // WeChat embeds its article view into its main window with SetParent: the view keeps its popup style, is visible and ownerless,
+        // but Explorer gives it no button (and EnumWindows stops returning it). A window the dock saw before that must not stay one.
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, SW_SHOWNOACTIVATE, SetParent, ShowWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW};
+        let class = crate::wide::wide("STATIC");
+        let parent_title = crate::wide::wide("rf tasklist parent");
+        let child_title = crate::wide::wide("rf tasklist child");
+        unsafe {
+            let make = |title: &[u16]| {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    windows::core::PCWSTR(class.as_ptr()),
+                    windows::core::PCWSTR(title.as_ptr()),
+                    WS_OVERLAPPEDWINDOW,
+                    -4000,
+                    -4000,
+                    200,
+                    100,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+            };
+            let parent = make(&parent_title);
+            let child = make(&child_title);
+            let _ = ShowWindow(child, SW_SHOWNOACTIVATE);
+            assert!(task_of(child).is_some(), "a plain visible window is a task");
+            let _ = SetParent(child, Some(parent));
+            assert!(task_of(child).is_none(), "the same window embedded into another is none");
+            let _ = DestroyWindow(child);
+            let _ = DestroyWindow(parent);
+        }
     }
 
     #[test]

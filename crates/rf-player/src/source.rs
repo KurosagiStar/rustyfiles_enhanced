@@ -62,6 +62,7 @@ pub struct Media {
 
 /// Dosyayı açar: yalnız dizini okunur, kareler gerektikçe gelir.
 pub fn open(path: &Path) -> anyhow::Result<Media> {
+    crate::png::register();
     let reader = FileReader::open(path).with_context(|| path.display().to_string())?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let src = open_reader_within(&name, Arc::new(reader), &filmcraft_codecs::reader_openers(), &filmcraft_codecs::openers(), WHOLE_FILE_MAX)

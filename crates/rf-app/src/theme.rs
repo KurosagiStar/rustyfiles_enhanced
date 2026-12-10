@@ -52,14 +52,55 @@ fn hexa(c: u32, a: f32) -> Hsla {
     h
 }
 
+/// Windows' accent palette as last read (`None`: not read yet). Read again when Windows says it changed ([`follow_system_accent`]).
+static WINDOWS_ACCENT: std::sync::Mutex<Option<Option<rf_win::accent::AccentPalette>>> = std::sync::Mutex::new(None);
+
 /// The accent palette the app wears: the colour the user chose for rustyfiles (Settings > Appearance), else the user's Windows
-/// accent palette, which is read once.
+/// accent palette.
 fn system_accent() -> Option<rf_win::accent::AccentPalette> {
-    static WINDOWS: std::sync::OnceLock<Option<rf_win::accent::AccentPalette>> = std::sync::OnceLock::new();
     match rf_win::accent::override_color() {
         Some(c) => Some(rf_win::accent::from_color(c)),
-        None => *WINDOWS.get_or_init(rf_win::accent::system_palette),
+        None => *WINDOWS_ACCENT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(rf_win::accent::system_palette),
     }
+}
+
+/// Reads Windows' accent palette again; true when it is not the one the app wore.
+fn reread_system_accent() -> bool {
+    let now = rf_win::accent::system_palette();
+    let mut seen = WINDOWS_ACCENT.lock().unwrap_or_else(|e| e.into_inner());
+    let changed = *seen != Some(now);
+    *seen = Some(now);
+    changed
+}
+
+/// Follows Windows' accent colour while the app runs: a new colour chosen in Windows' Settings shows in every window at once.
+///
+/// WHY (the user, 2026-12-10: "the app is not updated live with Windows' colour theme"). The palette was read once at start, so a new
+/// accent needed a restart; and GPUI tells the windows about `ImmersiveColorSet` only when light and dark switch, not when the colour
+/// alone changes. Windows writes the palette to `Explorer\Accent`: one registry notification (no polling) reads it again.
+pub fn follow_system_accent(cx: &mut App) {
+    use futures::StreamExt as _;
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+    let watch = rf_win::desktop::regnotify::watch_keys_with(
+        &[r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent"],
+        false,
+        std::sync::Arc::new(move |_| {
+            let _ = tx.unbounded_send(());
+        }),
+    );
+    cx.spawn(async move |cx| {
+        let _watch = watch;
+        while rx.next().await.is_some() {
+            // (Windows writes several values in a row: one look after they settle)
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            while rx.try_recv().is_ok() {}
+            if reread_system_accent() {
+                log::info!("theme: Windows' accent colour changed");
+                let _ = cx.update(|cx| cx.refresh_windows());
+            }
+        }
+    })
+    .detach();
 }
 
 impl Palette {

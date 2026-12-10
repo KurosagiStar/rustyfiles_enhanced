@@ -3,6 +3,7 @@
 pub mod ical;
 pub mod addrcmd;
 pub mod entry;
+pub mod filediff;
 pub mod format;
 pub mod history;
 pub mod hotkey;
@@ -12,6 +13,7 @@ pub mod namefilter;
 pub mod navtree;
 pub mod openrules;
 pub mod organize;
+pub mod panecompare;
 pub mod previewpane;
 pub mod recycle_bin;
 pub mod propcols;

@@ -182,12 +182,14 @@ mod tests {
         assert_eq!(activation_outcome(None), Ok(()), "with no Explorer the call starts the app and stays out");
     }
 
-    /// An id that is no app: the manager answers with an error well inside the wait, and the error reaches the caller. Starts nothing.
+    /// An id that is no app: Windows' activation manager answers with an error, and it comes back as one. Starts nothing. Asked
+    /// without [`ACTIVATION_WAIT`]: a busy machine (a full test run) answered later than that, and a late answer is taken as a start
+    /// by design (that rule has its own test above).
     #[test]
     fn an_id_that_is_no_app_comes_back_as_an_error() {
-        let r = packaged("rustyfiles.test.NoSuchPackage_0000000000000!App", "");
+        let r = run_contexts(|ctx| try_once(ctx, "rustyfiles.test.NoSuchPackage_0000000000000!App", ""));
         let e = r.expect_err("nothing is installed under this id");
-        assert!(e.to_string().starts_with("activation:"), "{e}");
+        assert!(e.starts_with("activation:"), "{e}");
     }
 
     #[test]

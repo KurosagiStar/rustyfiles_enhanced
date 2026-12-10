@@ -62,8 +62,30 @@ const REQUEST_MAGIC: &[u8; 4] = b"RFT1";
 const REPLY_MAGIC: &[u8; 4] = b"RFA1";
 
 /// Whether a file of this name may be made here (by its extension only: nothing is opened).
+///
+/// Every container the engine reads, which is what this used to refuse: 10 cold clips of the ones left to the shell (`.ts`,
+/// `.m2ts`, `.mts`, `.avi`, `.mpg`, `.vob`, `.m2v`, `.mxf`, `.3gp`) took 326 to 983 ms a picture there, drawn only 5 times, and
+/// 18 to 30 ms here, all 10 (issue 1342).
 pub fn handles(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["mp4", "m4v", "mov", "mkv", "webm"].iter().any(|k| e.eq_ignore_ascii_case(k)))
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| rustdecoder::container::EXTENSIONS.iter().any(|k| e.eq_ignore_ascii_case(k)))
+}
+
+/// [`handles`], and for `.ts` and `.mts`, which are TypeScript sources at least as often as MPEG transport streams, the file's first
+/// bytes must show the stream's packet sync (DirectLook's `is_transport_stream`): a folder of TypeScript code starts no helper. Reads
+/// the file's head, so only from a worker.
+pub fn is_video_file(path: &Path) -> bool {
+    if !handles(path) {
+        return false;
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    if ext != "ts" && ext != "mts" {
+        return true;
+    }
+    use std::io::Read;
+    let mut head = [0u8; 600];
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let n = f.read(&mut head).unwrap_or(0);
+    crate::look::viewers::video::is_transport_stream(&head[..n])
 }
 
 fn bad(msg: &str) -> io::Error {
@@ -394,7 +416,7 @@ pub fn register() {
 /// The video's first picture as a thumbnail, its long side at most `size`; `None` when this is not for the file (see the notes above).
 /// Called from the thumbnail workers, never from the interface thread; it waits for a helper's turn and its answer, at most `LIMIT` each.
 pub fn thumbnail(path: &Path, size: u32) -> Option<Bgra> {
-    if !handles(path) {
+    if !is_video_file(path) {
         // (before the pool exists: no helper is ever started for another kind of file)
         return None;
     }
@@ -406,6 +428,24 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<Bgra> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_typescript_file_is_not_sent_to_the_video_helper() {
+        let dir = std::env::temp_dir().join(format!("rf-ts-guard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let code = dir.join("app.ts");
+        std::fs::write(&code, b"export const answer: number = 42;\n").unwrap();
+        let stream = dir.join("clip.ts");
+        let mut packets = vec![0u8; 188 * 3];
+        for k in 0..3 {
+            packets[k * 188] = 0x47;
+        }
+        std::fs::write(&stream, &packets).unwrap();
+        assert!(!is_video_file(&code), "TypeScript source");
+        assert!(is_video_file(&stream), "MPEG transport stream");
+        assert!(is_video_file(Path::new(r"C:\nowhere\clip.mp4")), "other containers by their extension only");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc::{channel, Sender};
     use std::sync::Arc;
@@ -414,14 +454,18 @@ mod tests {
         Bgra { width: w, height: h, data: (0..w * h * 4).map(|i| i as u8).collect() }
     }
 
-    /// Only the containers the engine reads, by name.
+    /// Every container the engine reads is taken, and nothing else.
     #[test]
     fn only_the_containers_of_the_engine_are_taken() {
-        for name in ["a.mp4", "A.MOV", "a.mkv", "a.webm", "a.m4v"] {
+        for name in ["a.mp4", "A.MOV", "a.mkv", "a.webm", "a.m4v", "a.ts", "a.m2ts", "a.mts", "a.avi", "a.mpg", "a.mpeg", "a.vob", "a.m2v", "a.mxf", "a.3gp"] {
             assert!(handles(Path::new(name)), "{name}");
         }
-        for name in ["a.avi", "a.wmv", "a.png", "mp4", "a.mp4.txt", "a.flv"] {
+        for name in ["a.wmv", "a.flv", "a.png", "mp4", "a.mp4.txt", "a.tsx"] {
             assert!(!handles(Path::new(name)), "{name}");
+        }
+        // (a container the reader takes and this list lacks is a file never given a picture)
+        for ext in rustdecoder::container::EXTENSIONS {
+            assert!(handles(Path::new(&format!("a.{ext}"))), "{ext}");
         }
     }
 
@@ -573,7 +617,7 @@ mod tests {
     fn no_helper_is_started_for_a_file_that_is_no_video() {
         let r = rig(500, 60_000);
         assert!(r.pool.make(Path::new("C:\\v\\a.png"), 256).is_none());
-        assert!(r.pool.make(Path::new("C:\\v\\a.avi"), 256).is_none());
+        assert!(r.pool.make(Path::new("C:\\v\\a.wmv"), 256).is_none());
         assert_eq!(r.spawned.load(Ordering::Relaxed), 0);
         assert!(thumbnail(Path::new("C:\\v\\a.png"), 256).is_none());
     }

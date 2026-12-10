@@ -33,6 +33,25 @@
         "sha256": "c4b1965d3e6a7ffc0ccccde5b6ec5214a2d81158c4ba1119f077579524301b1e",
         "size": 22924
       }
+    },
+    {
+      "id": "hypertask",
+      "name": "HyperTask",
+      "version": "0.1.1",
+      "license": "MIT",
+      "source": "https://github.com/gelenmedya/hypertask",
+      "files": {
+        "x64": {
+          "url": "https://github.com/gelenmedya/hypertask/releases/download/v0.1.1/hypertask-0.1.1-x64.zip",
+          "sha256": "e2600b2eac069cf6b9a8d8c0c38fe22d69e86e58eb02ad4c684713d6d67ee985",
+          "size": 10075436
+        },
+        "arm64": {
+          "url": "https://github.com/gelenmedya/hypertask/releases/download/v0.1.1/hypertask-0.1.1-arm64.zip",
+          "sha256": "19236d1294f2045077b30b5839e2f13548919372007656b122ef6294900fc19b",
+          "size": 9564539
+        }
+      }
     }
   ]
 }

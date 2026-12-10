@@ -155,8 +155,6 @@ pub const MIN_W: f32 = 48.0;
 pub const PAD_X: f32 = 10.0;
 pub const PAD_Y: f32 = 6.0;
 pub const LINE_H: f32 = 16.0;
-/// What one character takes at the tip's text size (12 px text; a guess that errs wide).
-const CHAR_W: f32 = 7.0;
 /// The most lines shown; the rest is cut.
 pub const MAX_LINES: usize = 4;
 /// The gap between the icon's top edge and the window's bottom edge, logical px.
@@ -187,19 +185,20 @@ pub fn clean(raw: &str) -> String {
     t.trim_end().to_string()
 }
 
-/// How many lines a text takes in a window whose text is `inner_w` logical px wide.
-fn lines_for(text: &str, inner_w: f32) -> usize {
-    let per_line = ((inner_w / CHAR_W).floor() as usize).max(1);
-    text.split('\n').map(|l| l.chars().count().div_ceil(per_line).max(1)).sum::<usize>().clamp(1, MAX_LINES)
-}
+/// The widest the text may be: the widest window less its padding. A longer line wraps there.
+pub const MAX_TEXT_W: f32 = MAX_W - 2.0 * PAD_X;
 
-/// The window's size for a (cleaned) text, logical px: as wide as the longest line wants up to [`MAX_W`], then as many lines as
-/// the text needs up to [`MAX_LINES`].
-pub fn size(text: &str) -> (f32, f32) {
-    let longest = text.split('\n').map(|l| l.chars().count()).max().unwrap_or(0);
-    let w = (longest as f32 * CHAR_W + 2.0 * PAD_X).clamp(MIN_W, MAX_W);
-    let lines = lines_for(text, w - 2.0 * PAD_X);
-    (w, 2.0 * PAD_Y + lines as f32 * LINE_H)
+/// The window's size, logical px, for a text whose widest line is `text_w` logical px wide and that takes `lines` lines at
+/// [`MAX_TEXT_W`], both as the text was measured in the tip's own font (`rf-app/src/dock/tray_tip.rs`): as wide as the text up to
+/// [`MAX_W`], at least [`MIN_W`], and as tall as its lines up to [`MAX_LINES`].
+///
+/// WHY MEASURED and not a width per character: one width for every character was too wide for Latin letters (a short English tip
+/// had a wide empty end) and too narrow for Japanese, Chinese or Korean ones, which are about twice as wide: the tip was cut
+/// ("ネットワーク" wrapped after "ネット" and its second line was cut off).
+pub fn size(text_w: f32, lines: usize) -> (f32, f32) {
+    // (one pixel more than measured: a width rounded down to the device's pixels would cut the last letter off)
+    let w = (text_w.ceil() + 1.0 + 2.0 * PAD_X).clamp(MIN_W, MAX_W);
+    (w, 2.0 * PAD_Y + lines.clamp(1, MAX_LINES) as f32 * LINE_H)
 }
 
 /// The window's rectangle (device px, screen coordinates) for a tip of `size` logical px that sits above an icon whose top edge is
@@ -335,21 +334,16 @@ mod tests {
 
     #[test]
     fn the_window_is_as_wide_as_the_text_up_to_a_limit_and_as_tall_as_its_lines() {
-        let (w, h) = size("Posta");
-        assert_eq!(w, 5.0 * 7.0 + 20.0);
+        let (w, h) = size(70.4, 1);
+        assert_eq!(w, 71.0 + 1.0 + 20.0, "the measured width, rounded up, a pixel more and the padding");
         assert_eq!(h, 12.0 + 16.0);
         // a long line is wrapped at the widest size
-        let (w, h) = size(&"a".repeat(100));
+        let (w, h) = size(MAX_TEXT_W, 3);
         assert_eq!(w, MAX_W);
-        let per_line = ((MAX_W - 20.0) / 7.0).floor() as usize;
-        assert_eq!(h, 12.0 + 16.0 * 100usize.div_ceil(per_line) as f32);
-        // two lines
-        let (_, h) = size("a\nb");
-        assert_eq!(h, 12.0 + 32.0);
-        // never more than four lines, never narrower than the least
-        let (_, h) = size(&"a\n".repeat(20));
-        assert_eq!(h, 12.0 + 16.0 * MAX_LINES as f32);
-        assert_eq!(size("").0, MIN_W);
+        assert_eq!(h, 12.0 + 16.0 * 3.0);
+        // never more than four lines, never fewer than one, never narrower than the least
+        assert_eq!(size(10.0, 20).1, 12.0 + 16.0 * MAX_LINES as f32);
+        assert_eq!(size(0.0, 0), (MIN_W, 12.0 + 16.0));
     }
 
     #[test]

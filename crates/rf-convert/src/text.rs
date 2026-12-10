@@ -184,7 +184,7 @@ fn plain_to_html_body(text: &str) -> String {
     out
 }
 
-fn escape_html(s: &str) -> String {
+pub(crate) fn escape_html(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -200,7 +200,7 @@ fn escape_html(s: &str) -> String {
 
 /// A whole HTML page around `body`, readable on its own (a narrow column, the system's font). No script, plug-in or frame runs in
 /// it, whatever the body holds.
-fn page(title: &str, body: &str) -> String {
+pub(crate) fn page(title: &str, body: &str) -> String {
     format!(
         "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n<style>\nbody {{ font-family: system-ui, sans-serif; max-width: 46em; margin: 2em auto; padding: 0 1em; line-height: 1.55; }}\npre, code {{ font-family: ui-monospace, Consolas, monospace; }}\npre {{ overflow-x: auto; padding: .8em; background: #f4f4f4; }}\ntable {{ border-collapse: collapse; }}\nth, td {{ border: 1px solid #ccc; padding: .3em .6em; }}\nimg {{ max-width: 100%; }}\n</style>\n</head>\n<body>\n{}</body>\n</html>\n",
         escape_html(title),
@@ -437,7 +437,7 @@ fn html_to_plain(html: &str) -> String {
 
 /// The character references of HTML that pages use: the five of XML, `&nbsp;` and a few typographic ones by name, and every one by
 /// number. An unknown one stays as written.
-fn decode_entities(s: &str) -> String {
+pub(crate) fn decode_entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }

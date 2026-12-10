@@ -426,6 +426,7 @@ mod gpu {
                 Err(e) => panic!("open: {e}"),
             };
             dec.next_frame().unwrap().unwrap();
+            let _alone = SPEED.lock().unwrap_or_else(|e| e.into_inner());
             let t = Instant::now();
             let mut n = 0;
             for _ in 0..3 {
@@ -448,8 +449,13 @@ const HQX_NOISY: &[&str] = &["-vf", "noise=alls=20:allf=t", "-c:v", "dnxhd", "-p
 /// Decoding speed of noisy (so, heavy) clips: frames per second with one thread and with several
 /// (printed). The parallel run should keep real time (24 fps at 1080p, 25 fps at 4K); the assertion
 /// allows half of that because tests run side by side.
+/// Held by every speed test: each one keeps all cores busy, and side by side they measured each other (the
+/// whole-pipeline 2160p test read 11.9 fps beside the others on a Ryzen 5 5600G, 22.5 alone).
+static SPEED: Mutex<()> = Mutex::new(());
+
 fn speed(label: &str, spec: &Spec, must_reach: f64) {
     let path = make(spec);
+    let _alone = SPEED.lock().unwrap_or_else(|e| e.into_inner());
     let mut f = File::open(&path).unwrap();
     let movie = rustdecoder::container::read(&mut f).unwrap();
     let track = movie.video().unwrap();

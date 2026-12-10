@@ -196,6 +196,33 @@ pub fn picture(frame: &Frame, slots: &[Slot], margins: [f32; 4], baseline: f32, 
     DockPicture { glass, items, out_of_glass }
 }
 
+/// The glass and icons contract together around the centre using the same squeeze as the height animation.
+pub fn compact_picture(frame: &Frame, slots: &[Slot], margins: [f32; 4], baseline: f32, sq: &Squeeze) -> DockPicture {
+    if sq.is_full() {
+        return plan::picture(frame, slots, margins, baseline);
+    }
+    let compact = sq.compact_frame(frame, slots);
+    let mut pic = plan::picture(&compact, slots, margins, baseline);
+    let bottom = pic.glass[1] + pic.glass[3];
+    pic.glass[1] = bottom - sq.glass_h;
+    pic.glass[3] = sq.glass_h;
+    let foot = bottom - baseline;
+    pic.out_of_glass = slots.iter().zip(&pic.items).filter(|(s, _)| **s == Slot::Icon).map(|(_, &(x, w))| [x, foot - w, w, w]).filter(|b| b[1] < pic.glass[1]).collect();
+    pic
+}
+
+/// Keep the hover-entry area in step with the compact row. The expanded hover area stays wide to prevent flicker during growth.
+pub fn set_entry_width(mon: MonId, width_px: Option<f32>, cx: &mut App) {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(full) = host::visible_glass_rect_on(mon, Kind::Middle, cx) else { return };
+    let full = rf_win::dock::layout::edge_axes(full, host::dock_edge(cx));
+    if let Some(zone) = me(cx).and_then(|h| h.mon_mut(mon)).and_then(|m| m.zone.as_mut()) {
+        zone.set_entry_width(full, width_px.map_or(full.width(), |width| width.round() as i32));
+    }
+}
+
 /// The glass rectangle in device px for a squeeze that is not full: the bottom edge stays (`bottom_px`), the height is the thin one at
 /// the thin end (exactly the side islands' pixels) and the full one (`full_h_px`) at the other.
 pub fn fit_glass(glass_px: &mut [f32; 4], bottom_px: f32, sq: &Squeeze, unit: f32, full_h_px: f32) {
@@ -599,7 +626,7 @@ fn reevaluate(mon: MonId, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     // (explicit names: `super::*` would bring the toolkit's own `test` attribute along and shadow the standard one)
-    use super::{ENABLED, Ordering, Slot, Squeeze, fit_glass, picture, plan, task_changed};
+    use super::{ENABLED, Ordering, Slot, Squeeze, compact_picture, fit_glass, picture, plan, task_changed};
     use rf_win::dock::layout::{self, ICON_REST};
     use rf_win::dock::magnify::{self, Frame};
 
@@ -618,6 +645,86 @@ mod tests {
         for frame in [Frame::at_rest(&rest, width), magnify::frame(&slots, &rest, width, 60.0, 1.0, magnify::Strength::Full, width + 80.0)] {
             assert_eq!(picture(&frame, &slots, margins, BASELINE, &Squeeze::FULL), plan::picture(&frame, &slots, margins, BASELINE));
         }
+    }
+
+    #[test]
+    fn the_thin_picture_keeps_the_bottom_edge_and_centre_and_closes_the_gaps() {
+        let (slots, rest, width) = row();
+        let margins = [44.0, 12.0, 44.0, 4.0];
+        let frame = Frame::at_rest(&rest, width);
+        let full = compact_picture(&frame, &slots, margins, BASELINE, &Squeeze::FULL);
+        let thin = compact_picture(&frame, &slots, margins, BASELINE, &Squeeze::at(0.0));
+        let removed = 4.0 * (ICON_REST - rf_win::dock::thin::THIN_ICON);
+        assert!((thin.glass[0] - full.glass[0] - removed / 2.0).abs() < 1e-4);
+        assert!((thin.glass[2] - (full.glass[2] - removed)).abs() < 1e-4);
+        assert_eq!(thin.glass[1] + thin.glass[3], full.glass[1] + full.glass[3]);
+        assert_eq!(thin.glass[3], 48.0);
+        for (slot, &(_, w)) in slots.iter().zip(&thin.items) {
+            let expected = if *slot == Slot::Icon { rf_win::dock::thin::THIN_ICON } else { layout::SEPARATOR_WIDTH };
+            assert!((w - expected).abs() < 1e-4);
+        }
+        for pair in thin.items.windows(2) {
+            assert!((pair[1].0 - (pair[0].0 + pair[0].1) - layout::ICON_GAP).abs() < 1e-4);
+        }
+        assert!((thin.items[0].0 - thin.glass[0] - layout::DOCK_PADDING).abs() < 1e-4);
+        let (last_x, last_w) = *thin.items.last().unwrap();
+        assert!((thin.glass[0] + thin.glass[2] - last_x - last_w - layout::DOCK_PADDING).abs() < 1e-4);
+        assert!(thin.out_of_glass.is_empty());
+    }
+
+    #[test]
+    fn the_compact_row_expands_smoothly_with_the_height_at_every_step() {
+        let (slots, rest, width) = row();
+        let margins = [44.0, 12.0, 44.0, 4.0];
+        let frame = Frame::at_rest(&rest, width);
+        let mut last_width = 0.0;
+        for step in 0..=100 {
+            let sq = Squeeze::at(step as f32 / 100.0);
+            let p = compact_picture(&frame, &slots, margins, BASELINE, &sq);
+            assert!(p.glass[2] >= last_width - 1e-4);
+            assert!((p.glass[0] + p.glass[2] / 2.0 - (margins[0] + width / 2.0)).abs() < 1e-4);
+            assert!((p.glass[1] + p.glass[3] - (margins[1] + layout::MIDDLE_HEIGHT)).abs() < 1e-4);
+            for pair in p.items.windows(2) {
+                assert!((pair[1].0 - pair[0].0 - pair[0].1 - layout::ICON_GAP).abs() < 1e-3);
+            }
+            last_width = p.glass[2];
+        }
+        assert_eq!(last_width, width);
+    }
+
+    #[test]
+    fn compaction_preserves_fitted_gaps_and_padding_with_magnification() {
+        let (slots, _, natural_width) = row();
+        let margins = [44.0, 12.0, 44.0, 4.0];
+        for width in [natural_width, 160.0, 110.0] {
+            let rest = plan::rest_layout(&slots, width);
+            for step in 0..=20 {
+                let sq = Squeeze::at(step as f32 / 20.0);
+                let x = sq.rest_pointer_x(width * 0.7, width, &slots, &rest);
+                let frame = magnify::frame(&slots, &rest, width, x, sq.bell(1.0), magnify::Strength::Full, width + 40.0);
+                let full = plan::picture(&frame, &slots, margins, BASELINE);
+                let actual = compact_picture(&frame, &slots, margins, BASELINE, &sq);
+                assert!((actual.glass[0] + actual.glass[2] / 2.0 - full.glass[0] - full.glass[2] / 2.0).abs() < 1e-3);
+                for (before, after) in full.items.windows(2).zip(actual.items.windows(2)) {
+                    let old_gap = before[1].0 - before[0].0 - before[0].1;
+                    let new_gap = after[1].0 - after[0].0 - after[0].1;
+                    assert!((old_gap - new_gap).abs() < 1e-3);
+                }
+                assert!(actual.glass[2] <= full.glass[2] + 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn compact_zone_enters_only_under_the_visible_row_and_holds_the_full_row() {
+        let full = layout::Rect::new(100, 200, 600, 272);
+        let monitor = layout::Rect::new(0, 0, 800, 276);
+        let mut zone = rf_win::dock::thin::zone(full, layout::Rect::default(), layout::Rect::default(), monitor, 1.0);
+        zone.set_entry_width(full, 338);
+        assert_eq!((zone.enter.left, zone.enter.right), (181, 519));
+        assert!(zone.enters(350, 270));
+        assert!(!zone.enters(110, 270));
+        assert!(zone.contains(110, 270));
     }
 
     #[test]
@@ -759,6 +866,16 @@ mod tests {
         assert!(!back.dock_thin_when_maximized);
         assert!(Settings::parse_lenient_pub("dock_thin_when_maximized = 3
 ").unwrap().dock_thin_when_maximized, "a wrong value falls back to the default");
+    }
+
+    #[test]
+    fn compact_layout_is_off_by_default_and_round_trips() {
+        use crate::settings::Settings;
+        assert!(!Settings::default().dock_compact_when_thin);
+        assert!(!Settings::parse_lenient_pub("dock_thin_when_maximized = true").unwrap().dock_compact_when_thin);
+        let on = Settings { dock_compact_when_thin: true, ..Default::default() };
+        let back = Settings::parse_lenient_pub(&toml::to_string_pretty(&on).unwrap()).unwrap();
+        assert!(back.dock_compact_when_thin);
     }
 
     #[test]

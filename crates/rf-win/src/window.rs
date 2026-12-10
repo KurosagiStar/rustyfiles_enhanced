@@ -163,6 +163,15 @@ pub fn set_dark_mode(hwnd: isize, dark: bool) {
     }
 }
 
+/// A cloaked window counts as visible to its app (it is drawn and laid out) but DWM does not put it on screen.
+pub fn set_cloaked(hwnd: isize, cloaked: bool) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+    let v: i32 = cloaked as i32;
+    unsafe {
+        let _ = DwmSetWindowAttribute(HWND(hwnd as *mut _), DWMWA_CLOAK, &v as *const _ as _, std::mem::size_of::<i32>() as u32);
+    }
+}
+
 /// Gives a window the system's own corners back (`DWMWCP_DEFAULT`: what Windows rounds every window to). The Acrylic material asks
 /// for small corners on the way (right for a popup); a main window with Acrylic got them too and looked squarer than the other
 /// windows (issue 385). Ignored before Windows 11.

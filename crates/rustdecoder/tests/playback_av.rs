@@ -134,6 +134,11 @@ fn clip_h264() -> Option<PathBuf> {
 
 fn open(p: &std::path::Path, sink: Arc<FakeSink>) -> Option<Playback> {
     match Playback::open_with_sink(p, 6, Some(sink)) {
+        // the sound's codec has no decoder in this Windows (Vorbis needs the Web Media Extensions): skipped like `audio_codecs`
+        Ok(p) if !p.has_audio() && p.audio_note().contains("no decoder installed") => {
+            eprintln!("skipped: {}", p.audio_note());
+            None
+        }
         Ok(p) => Some(p),
         Err(rustdecoder::Error::Gpu(m)) => {
             eprintln!("skipped: {m}");

@@ -139,6 +139,33 @@ impl TagStore {
         self.items.values().filter(|v| v.tags.contains(&id)).map(|v| v.path.clone()).collect()
     }
 
+    /// Whether `p` itself or anything under it carries a tag (any letter case).
+    pub fn holds(&self, p: &Path) -> bool {
+        let k = key(p);
+        let mut under = k.clone();
+        if !under.ends_with('\\') {
+            under.push('\\');
+        }
+        self.items.contains_key(&k) || self.items.range(under.clone()..).next().is_some_and(|(key, _)| key.starts_with(&under))
+    }
+
+    /// Forgets `paths` and everything tagged under them: items that were deleted. The caller makes sure they are gone (a folder on
+    /// a drive that is only unplugged keeps its tags). Issue 1722: Home counted tagged items rustyfiles itself had deleted.
+    pub fn forget(&mut self, paths: &[PathBuf]) {
+        for p in paths {
+            let k = key(p);
+            let mut under = k.clone();
+            if !under.ends_with('\\') {
+                under.push('\\');
+            }
+            self.items.remove(&k);
+            let inside: Vec<String> = self.items.range(under.clone()..).take_while(|(key, _)| key.starts_with(&under)).map(|(key, _)| key.clone()).collect();
+            for key in inside {
+                self.items.remove(&key);
+            }
+        }
+    }
+
     /// Keep tags when a file is renamed/moved inside the app.
     pub fn moved(&mut self, from: &Path, to: &Path) {
         if let Some(mut v) = self.items.remove(&key(from)) {
@@ -205,6 +232,19 @@ impl TagStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg_attr(not(windows), ignore = "Windows paths and APIs; a Unix test comes when the Mac port uses this")]
+    fn a_deleted_folder_forgets_its_own_tag_and_those_under_it_only() {
+        let mut t = TagStore::default();
+        let paths = [r"C:\A", r"C:\A\b.txt", r"C:\A\sub\c.txt", r"C:\AB\d.txt", r"C:\X\e.txt"].map(PathBuf::from);
+        t.toggle(&paths, 5);
+        assert!(t.holds(Path::new(r"c:\a\SUB")) && t.holds(Path::new(r"C:\X")) && !t.holds(Path::new(r"C:\Y")) && !t.holds(Path::new(r"C:\A\sub\c")));
+        t.forget(&[PathBuf::from(r"c:\a\")]);
+        let mut left: Vec<String> = t.paths_with(5).iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, [r"C:\AB\d.txt", r"C:\X\e.txt"]);
+    }
 
     #[test]
 

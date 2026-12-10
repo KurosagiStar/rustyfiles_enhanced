@@ -165,24 +165,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
-        let c2 = calls.clone();
+        let last_call = Arc::new(std::sync::Mutex::new(None::<Instant>));
+        let (c2, l2) = (calls.clone(), last_call.clone());
         let _w = watch_dir(&dir, Duration::from_millis(150), move || {
             c2.fetch_add(1, Ordering::Relaxed);
+            *l2.lock().unwrap() = Some(Instant::now());
         })
         .unwrap();
         // a change every 30 ms for 2 s: never 150 ms of quiet
         let start = Instant::now();
         let mut i = 0;
+        let mut last_write = start;
         while start.elapsed() < Duration::from_secs(2) {
             std::fs::write(dir.join(format!("f{}.txt", i % 50)), format!("{i}")).unwrap();
+            last_write = Instant::now();
             i += 1;
             std::thread::sleep(Duration::from_millis(30));
         }
         let during = calls.load(Ordering::Relaxed);
         assert!(during >= 2, "reported {during} times during a 2 s burst");
-        // and once more after it settles
+        // and the burst's last change is reported once it settles. (Not "one more report after the burst": the report that
+        // max_wait forces may fall in the burst's last 30 ms and already hold its last change; then no other comes.)
         std::thread::sleep(Duration::from_millis(400));
-        assert!(calls.load(Ordering::Relaxed) > during);
+        let last = last_call.lock().unwrap().expect("reported");
+        assert!(last > last_write, "the burst's last change was not reported");
         drop(_w);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -106,6 +106,25 @@ pub fn records_recent(path: &Path) -> bool {
     !path.to_string_lossy().contains("://")
 }
 
+/// CLSID of Windows' shell Run dialog (`shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}`).
+const RUN_DIALOG_CLSID: &str = "{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}";
+
+/// Whether `raw` names Windows' shell Run dialog (as a `shell:::` URI, a `::` parsing name, or its bare CLSID).
+pub(crate) fn is_run_dialog_clsid(raw: &str) -> bool {
+    let s = raw.trim().trim_matches('"').to_ascii_lowercase();
+    let s = s.strip_prefix("shell:").unwrap_or(&s);
+    let s = s.strip_prefix("::").unwrap_or(s);
+    s == RUN_DIALOG_CLSID
+}
+
+fn is_run_dialog_path(path: &Path) -> bool {
+    if is_run_dialog_clsid(&path.to_string_lossy()) {
+        return true;
+    }
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
+        && off_ui(|| crate::shortcut::target_parsing_name(path)).is_some_and(|t| is_run_dialog_clsid(&t))
+}
+
 /// Opens a file with its default handler (same as double-click in Explorer).
 ///
 /// A file whose type no program opens gets Windows' "Pick an app" chooser straight away ([`open_with`]), as File Explorer does,
@@ -113,6 +132,14 @@ pub fn records_recent(path: &Path) -> bool {
 /// which other programs rewrite: 360 Total Security points it at its own program and renames its `DelegateExecute`, after which the
 /// chooser never appeared from rustyfiles while it still did from Explorer (issue 1147, found by the reporter).
 pub fn open(path: &Path) -> anyhow::Result<()> {
+    // Issue 1075: `shell:::{2559a1f3-...}` (Start button menu's Run row) and `Run.lnk` both hand off to Explorer's taskbar and
+    // silently do nothing when Explorer is not the shell; open RunFileDlg directly instead.
+    if !crate::shell_switch::explorer_is_shell() && is_run_dialog_path(path) {
+        if open_run_dialog() {
+            return Ok(());
+        }
+        anyhow::bail!("Windows' Run dialog could not be opened");
+    }
     if no_app_opens(path) {
         if UI_THREAD.with(|c| c.get()) {
             // (the chooser is modal: never on the interface's thread)
@@ -529,6 +556,219 @@ pub fn open_with_dialog(owner: windows::Win32::Foundation::HWND, path: &Path) ->
     Ok(())
 }
 
+/// Ordinal of `RunFileDlg` in `shell32.dll` (Windows' native Run dialog, with its `RunMRU` history).
+///
+/// WHY (issue 1075): launching `shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}` returns success (> 32) and silently opens
+/// nothing when Explorer is not running as the shell (no `Shell_TrayWnd`). Calling `RunFileDlg` directly from `shell32.dll`
+/// opens the native Run dialog without Explorer and without spawning `rundll32.exe` (and uses the full 6-argument ABI cleanly
+/// on both x64 and ARM64).
+const RUN_FILE_DLG_ORDINAL: usize = 61;
+
+type RunFileDlgFn = unsafe extern "system" fn(
+    windows::Win32::Foundation::HWND,
+    windows::Win32::UI::WindowsAndMessaging::HICON,
+    PCWSTR,
+    PCWSTR,
+    PCWSTR,
+    u32,
+);
+
+static RUN_DLG_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static RUN_DLG_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+#[derive(Default)]
+struct RunDialogState {
+    cbt_hook: isize,
+    prepared: bool,
+}
+
+thread_local! {
+    static RUN_TIMER_TICKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static RUN_DLG_STATE: std::cell::RefCell<RunDialogState> = std::cell::RefCell::new(RunDialogState::default());
+}
+
+/// Bottom-left (or bottom-right on RTL layouts) position for the Run dialog inside a monitor's work area, matching where
+/// Explorer places it above the taskbar/dock (issue 1075). Without `Shell_TrayWnd`, `RunFileDlg` otherwise opens at `(0, 0)`.
+fn run_dialog_position(work: [i32; 4], dlg_w: i32, dlg_h: i32, dpi: u32, rtl: bool) -> (i32, i32) {
+    let margin = (12 * dpi.max(96) as i32 + 48) / 96;
+    let max_x = (work[2] - dlg_w).max(work[0]);
+    let max_y = (work[3] - dlg_h).max(work[1]);
+    let raw_x = if rtl { work[2] - dlg_w - margin } else { work[0] + margin };
+    let raw_y = work[3] - dlg_h - margin;
+    (raw_x.clamp(work[0], max_x), raw_y.clamp(work[1], max_y))
+}
+
+fn resolve_run_file_dlg() -> Option<RunFileDlgFn> {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+    use windows::core::{PCSTR, w};
+    unsafe {
+        let hmod = GetModuleHandleW(w!("shell32.dll")).or_else(|_| LoadLibraryW(w!("shell32.dll"))).ok()?;
+        let proc = GetProcAddress(hmod, PCSTR(RUN_FILE_DLG_ORDINAL as *const u8))?;
+        Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, RunFileDlgFn>(proc))
+    }
+}
+
+/// Opens Windows' native Run dialog on a dedicated STA thread so the interface thread never waits (issue 1075).
+/// Positions the dialog above the taskbar/dock corner (matching Explorer when `Shell_TrayWnd` is absent), and brings an
+/// existing Run dialog to the front instead of stacking a second one.
+/// Returns `false` when `RunFileDlg` cannot be resolved or its thread cannot be started so the caller can fall back.
+pub fn open_run_dialog() -> bool {
+    use std::sync::atomic::Ordering;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
+    use windows::Win32::System::Com::CoUninitialize;
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, EnumThreadWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongW, GetWindowRect, HCBT_ACTIVATE,
+        HHOOK, HICON, IsWindowVisible, KillTimer, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowPos,
+        SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WS_EX_LAYOUTRTL,
+    };
+    use windows::core::BOOL;
+
+    let existing = RUN_DLG_HWND.load(Ordering::Acquire);
+    if existing != 0 && crate::window::exists(existing) {
+        let _ = std::thread::Builder::new().name("rf-run-focus".into()).spawn(move || {
+            crate::window::bring_to_front_quietly(existing);
+        });
+        return true;
+    }
+    let Some(run_file_dlg) = resolve_run_file_dlg() else {
+        return false;
+    };
+    if RUN_DLG_OPEN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return true;
+    }
+
+    unsafe fn is_dialog_class(hwnd: HWND) -> bool {
+        let mut buf = [0u16; 16];
+        let n = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
+        // Standard Win32 dialog class `#32770`
+        n == 6 && buf[..6] == [b'#' as u16, b'3' as u16, b'2' as u16, b'7' as u16, b'7' as u16, b'0' as u16]
+    }
+
+    unsafe fn prepare_run_dialog(hwnd: HWND) {
+        let (already, hook) = RUN_DLG_STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            if st.prepared {
+                return (true, 0);
+            }
+            st.prepared = true;
+            let hook = std::mem::take(&mut st.cbt_hook);
+            (false, hook)
+        });
+        if already {
+            return;
+        }
+        RUN_DLG_HWND.store(hwnd.0 as isize, Ordering::Release);
+        // Unhook immediately so any secondary dialog on this thread (such as Browse...) is never moved.
+        if hook != 0 {
+            let _ = unsafe { UnhookWindowsHookEx(HHOOK(hook as *mut _)) };
+        }
+        unsafe {
+            let mut rc = RECT::default();
+            if GetWindowRect(hwnd, &mut rc).is_ok() {
+                let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+                if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                    let work = [mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom];
+                    let dpi = GetDpiForWindow(hwnd);
+                    let rtl = (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_LAYOUTRTL.0) != 0;
+                    let (x, y) = run_dialog_position(work, rc.right - rc.left, rc.bottom - rc.top, dpi, rtl);
+                    let _ = SetWindowPos(hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            }
+        }
+    }
+
+    // Thread-local CBT hook catches RunFileDlg on HCBT_ACTIVATE (after WM_INITDIALOG sizes it, before its first visible paint)
+    // so it lands above the taskbar/dock corner without flashing at (0, 0).
+    unsafe extern "system" fn run_cbt_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if code == HCBT_ACTIVATE as i32 {
+            let hwnd = HWND(wp.0 as *mut _);
+            if unsafe { is_dialog_class(hwnd) } {
+                unsafe { prepare_run_dialog(hwnd) };
+            }
+        }
+        unsafe { CallNextHookEx(None, code, wp, lp) }
+    }
+
+    unsafe extern "system" fn find_run_dialog(hwnd: HWND, lp: LPARAM) -> BOOL {
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            if is_dialog_class(hwnd) {
+                *(lp.0 as *mut isize) = hwnd.0 as isize;
+                return BOOL(0);
+            }
+            BOOL(1)
+        }
+    }
+
+    // Runs inside RunFileDlg's own modal message loop to ensure it is positioned and brought in front of the active app.
+    unsafe extern "system" fn bring_run_timer(_hwnd: HWND, _msg: u32, id: usize, _time: u32) {
+        let ticks = RUN_TIMER_TICKS.with(|c| {
+            let next = c.get().saturating_add(1);
+            c.set(next);
+            next
+        });
+        let mut found: isize = 0;
+        unsafe {
+            let _ = EnumThreadWindows(GetCurrentThreadId(), Some(find_run_dialog), LPARAM(&mut found as *mut isize as isize));
+            if found != 0 {
+                prepare_run_dialog(HWND(found as *mut _));
+                let _ = KillTimer(None, id);
+                crate::window::bring_to_front_quietly(found);
+            } else if ticks >= 30 {
+                let _ = KillTimer(None, id);
+            }
+        }
+    }
+
+    struct Cleanup {
+        timer_id: usize,
+        com_ok: bool,
+    }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if self.timer_id != 0 {
+                let _ = unsafe { KillTimer(None, self.timer_id) };
+            }
+            RUN_DLG_STATE.with(|s| {
+                let st = std::mem::take(&mut *s.borrow_mut());
+                if st.cbt_hook != 0 {
+                    let _ = unsafe { UnhookWindowsHookEx(HHOOK(st.cbt_hook as *mut _)) };
+                }
+            });
+            RUN_DLG_HWND.store(0, Ordering::Release);
+            RUN_DLG_OPEN.store(false, Ordering::Release);
+            if self.com_ok {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    let spawned = std::thread::Builder::new().name("rf-run-dialog".into()).spawn(move || {
+        let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok();
+        RUN_TIMER_TICKS.with(|c| c.set(0));
+        let cbt_hook = unsafe { SetWindowsHookExW(WH_CBT, Some(run_cbt_hook), None, GetCurrentThreadId()) }.map_or(0, |h| h.0 as isize);
+        RUN_DLG_STATE.with(|s| {
+            *s.borrow_mut() = RunDialogState { cbt_hook, prepared: false };
+        });
+        let timer_id = unsafe { SetTimer(None, 0, 20, Some(bring_run_timer)) };
+        let _cleanup = Cleanup { timer_id, com_ok };
+        unsafe {
+            run_file_dlg(HWND::default(), HICON::default(), PCWSTR::null(), PCWSTR::null(), PCWSTR::null(), 0);
+        }
+    });
+    if spawned.is_err() {
+        RUN_DLG_OPEN.store(false, Ordering::Release);
+        return false;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -613,6 +853,37 @@ mod tests {
         // and the programs are named by their full paths
         assert!(super::powershell().is_absolute());
         assert!(super::powershell().ends_with(r"WindowsPowerShell\v1.0\powershell.exe"));
+    }
+
+    /// Issue 1075: shell32.dll exports `RunFileDlg` at ordinal 61 so Win+R can open Windows' Run dialog without Explorer.
+    #[test]
+    fn run_file_dlg_ordinal_is_exported_by_shell32() {
+        assert!(super::resolve_run_file_dlg().is_some());
+    }
+
+    /// Issue 1075: the Run dialog CLSID is recognised whether given as `shell:::`, `::` (from Run.lnk's ID list), or bare.
+    #[test]
+    fn run_dialog_clsid_and_shell_uri_are_recognised() {
+        assert!(super::is_run_dialog_clsid("shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}"));
+        assert!(super::is_run_dialog_clsid("::{2559A1F3-21D7-11D4-BDAF-00C04F60B9F0}"));
+        assert!(super::is_run_dialog_clsid("  \"{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}\" "));
+        assert!(!super::is_run_dialog_clsid("shell:MyComputerFolder"));
+        assert!(!super::is_run_dialog_clsid("shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"));
+    }
+
+    /// Issue 1075: without Explorer's taskbar, the Run dialog lands at the bottom corner of the primary monitor's work area.
+    #[test]
+    fn run_dialog_lands_at_bottom_corner_of_work_area() {
+        // 2560x1440 with a 60px bottom dock band: work area is [0, 0, 2560, 1380]
+        let work = [0, 0, 2560, 1380];
+        // LTR at 96 DPI (12px margin)
+        assert_eq!(super::run_dialog_position(work, 413, 213, 96, false), (12, 1380 - 213 - 12));
+        // RTL at 96 DPI: bottom-right corner
+        assert_eq!(super::run_dialog_position(work, 413, 213, 96, true), (2560 - 413 - 12, 1380 - 213 - 12));
+        // 150% DPI (18px margin)
+        assert_eq!(super::run_dialog_position(work, 600, 300, 144, false), (18, 1380 - 300 - 18));
+        // A dialog larger than a tiny work area still clamps to the work area origin
+        assert_eq!(super::run_dialog_position([10, 20, 300, 200], 500, 300, 96, false), (10, 20));
     }
 }
 

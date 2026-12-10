@@ -67,6 +67,22 @@ impl DockSizePref {
     }
 }
 
+/// Resolves the side islands' size settings (`dock_side_same`, `dock_side_size` in percent) into thousandths clamped to the
+/// allowed dock size range. When `same` is true (or `side_size == 0` in a hand-edited file), follows `dock_size`.
+pub fn side_permille(same: bool, side_size: u8, dock_size: DockSizePref) -> u16 {
+    if same || side_size == 0 { dock_size.permille() } else { live::clamp(u16::from(side_size) * 10) }
+}
+
+/// Reserved screen band thickness (device px): at least tall enough for the middle island's band, and also tall enough for
+/// independently enlarged side islands so maximized windows never overlap them. On a vertical right-edge dock at rest, side islands
+/// span `MIDDLE_HEIGHT` across so the band accounts for their full scaled column width.
+pub fn band_thickness_for(unit: f32, side_unit: f32, vertical: bool, thin: bool) -> i32 {
+    let middle = rf_win::dock::thin::reserved_thickness(unit, thin);
+    let side_h = if vertical && !thin { rf_win::dock::layout::MIDDLE_HEIGHT } else { rf_win::dock::layout::SIDE_HEIGHT };
+    let side = rf_win::dock::layout::px(side_h, side_unit) + 2 * rf_win::dock::layout::px(rf_win::dock::layout::MARGIN_BOTTOM, unit);
+    middle.max(side)
+}
+
 impl Serialize for DockSizePref {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match live::legacy_name(self.0) {
@@ -192,5 +208,18 @@ mod tests {
         assert_eq!(v.percent_text(true), "%85");
         assert_eq!(v.percent_text(false), "85%");
         assert_eq!(DockSizePref::from_permille(1250).percent_text(true), "%125");
+    }
+
+    #[test]
+    fn side_permille_follows_dock_size_when_same_and_clamps_otherwise() {
+        let dock = DockSizePref::from_permille(850);
+        assert_eq!(super::side_permille(true, 125, dock), 850);
+        assert_eq!(super::side_permille(false, 0, dock), 850);
+        assert_eq!(super::side_permille(false, 125, dock), 1250);
+        assert_eq!(super::side_permille(false, 10, dock), 500);
+        assert_eq!(super::side_permille(false, 250, dock), 1500);
+        assert!(Settings::default().dock_side_same);
+        assert_eq!(Settings::default().dock_side_size, 100);
+        assert_eq!(read("dock_side_same = false\ndock_side_size = 125\n").dock_side_size, 125);
     }
 }

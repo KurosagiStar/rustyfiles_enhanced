@@ -718,6 +718,11 @@ fn open_level(
         } else {
             theme::window_material(background)
         },
+        // GPUI draws a window that is not the active one at 30 frames a second at most (`inactive_frame_interval`, 33 ms), and a
+        // submenu's window never is: the keys stay with the first level. Its highlight then came up to 33 ms after the pointer and
+        // its glide ran in three or four steps, two rows behind a moving pointer (Discord, 2026-12-10: measured with the pointer of a
+        // real hand, the first level drew every 3 ms and the submenu every 33 ms). A menu's window lives only while the menu is open.
+        inactive_frame_interval: None,
         ..Default::default()
     };
     let r = cx.open_window(opts, move |w, cx| {
@@ -949,6 +954,13 @@ fn level_height(items: &[Item], quick: bool, m: &Metrics) -> f32 {
     m.pad_y * 2. + if quick { quick_h() } else { 0. } + items.iter().map(|i| i.height(m)).sum::<f32>()
 }
 
+fn keep_open_before_inlined(open: &[usize], inlined_at: Option<usize>) -> bool {
+    match (open.first(), inlined_at) {
+        (Some(&open_ix), Some(at)) => open_ix < at,
+        _ => false,
+    }
+}
+
 impl MenuView {
     /// Replaces the top-level items (a drop-down whose content arrives late).
     pub fn set_root(&mut self, items: Vec<Item>, cx: &mut Context<Self>) {
@@ -964,10 +976,14 @@ impl MenuView {
     pub fn inline_pending(&mut self, key: &'static str, cx: &mut Context<Self>) {
         let Some(Pending::Ready(items)) = self.pending.get(key) else { return };
         let items = items.clone();
+        let mut at = None;
         let mut root: Vec<Item> = Vec::with_capacity(self.root.len() + items.len());
-        for it in self.root.iter() {
+        for (i, it) in self.root.iter().enumerate() {
             match it {
-                Item::Sub { items: Sub::Pending { key: k, .. }, .. } if *k == key => root.extend(items.iter().cloned()),
+                Item::Sub { items: Sub::Pending { key: k, .. }, .. } if *k == key => {
+                    at.get_or_insert(i);
+                    root.extend(items.iter().cloned());
+                }
                 other => root.push(other.clone()),
             }
         }
@@ -977,7 +993,16 @@ impl MenuView {
         }
         self.root = Rc::new(root);
         self.root_gen += 1;
-        self.open.clear();
+        // keep an open submenu above the inlined placeholder (e.g. Sort or Group on a slow phone background while "more" arrives at
+        // the end, issue 1084), as `set_pending` does when a held-back row joins at the end
+        if !keep_open_before_inlined(&self.open, at) {
+            self.open.clear();
+        }
+        if let Some((0, hl)) = self.hl
+            && hl >= self.root.len()
+        {
+            self.hl = None;
+        }
         self.glides.borrow_mut().clear();
         cx.notify();
     }
@@ -1969,5 +1994,16 @@ mod tests {
         assert_eq!(&light[0..4], &[0, 0, 0, 0], "background stays transparent on light menu");
         assert_eq!(&light[4..7], &[0, 0, 0], "foreground takes light menu dark text colour");
         assert!(light[7] > 200, "foreground stays visible");
+    }
+
+    #[test]
+    fn inlining_late_items_at_the_end_keeps_an_open_submenu_above_them() {
+        use super::keep_open_before_inlined;
+        assert!(keep_open_before_inlined(&[1], Some(5)));
+        assert!(keep_open_before_inlined(&[2, 0], Some(5)));
+        assert!(!keep_open_before_inlined(&[5], Some(5)));
+        assert!(!keep_open_before_inlined(&[6], Some(5)));
+        assert!(!keep_open_before_inlined(&[], Some(5)));
+        assert!(!keep_open_before_inlined(&[1], None));
     }
 }

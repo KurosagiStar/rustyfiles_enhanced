@@ -53,7 +53,7 @@ fn before(app: &DockApp) -> (Before, Option<u32>) {
 /// What the new loader starts from for an app, in its order; the shell when only the shell can answer.
 fn after(app: &DockApp, need: u32) -> (Option<Used>, Option<u32>) {
     let chain = app.icon_chain();
-    for i in iconload::rank(&chain) {
+    for i in iconload::order(&chain) {
         if let Some((used, side)) = iconload::fetch_without_shell(&chain[i], need) {
             return (Some(used), Some(side));
         }

@@ -97,13 +97,26 @@ fn smb_device(target: &str) -> bool {
 
 /// Whether `server` answers on its SMB port within [`ASK_FOR`] (kept for a while, see [`KEEP_SILENT`]).
 pub fn answers(server: &str) -> bool {
+    answers_by(server, tcp)
+}
+
+/// One connection attempt: whether `addr` takes it within `limit`.
+type Connect = fn(std::net::SocketAddr, Duration) -> bool;
+
+fn tcp(addr: std::net::SocketAddr, limit: Duration) -> bool {
+    TcpStream::connect_timeout(&addr, limit).is_ok()
+}
+
+/// [`answers`] with the connection attempt given: the tests stand in for a server that never answers, because no real address
+/// is sure to stay silent (a VPN or proxy on a TUN adapter takes every connection itself, at once).
+fn answers_by(server: &str, connect: Connect) -> bool {
     let key = server.to_ascii_lowercase();
     if let Some((at, ok)) = SEEN.lock().unwrap().as_ref().and_then(|m| m.get(&key).copied()) {
         if at.elapsed() < if ok { KEEP_ANSWERED } else { KEEP_SILENT } {
             return ok;
         }
     }
-    let ok = ask(server);
+    let ok = ask(server, connect);
     SEEN.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, (Instant::now(), ok));
     if !ok {
         log::info!("netprobe: {server} did not answer within {ASK_FOR:?}");
@@ -112,7 +125,7 @@ pub fn answers(server: &str) -> bool {
 }
 
 /// The question itself, on a thread of its own so a name lookup that hangs cannot hold the caller past [`ASK_FOR`].
-fn ask(server: &str) -> bool {
+fn ask(server: &str, connect: Connect) -> bool {
     let (tx, rx) = std::sync::mpsc::channel();
     let host = server.to_string();
     let started = Instant::now();
@@ -133,7 +146,7 @@ fn ask(server: &str) -> bool {
             .iter()
             .flat_map(|&port| addrs.iter().map(move |a| std::net::SocketAddr::new(a.ip(), port)))
             .collect();
-        let _ = tx.send(any_answers(candidates, ASK_FOR.saturating_sub(started.elapsed())));
+        let _ = tx.send(any_answers(candidates, ASK_FOR.saturating_sub(started.elapsed()), connect));
     });
     // The limit passed. With the name still being looked up nothing is known about any server: Windows takes seconds to give up
     // on a name no machine has, and that is what a cloud drive's made-up server name is. The listing goes ahead.
@@ -143,7 +156,7 @@ fn ask(server: &str) -> bool {
 /// Whether any of `candidates` takes a TCP connection within `limit`, all tried at once: an address that never answers (a link-local
 /// IPv6 address the server does not listen on, given first by the name lookup) waits out its time without holding up the others
 /// (issue 1361: tried one after another, the first took the whole limit and a server that answered on IPv4 read as silent).
-fn any_answers(candidates: Vec<std::net::SocketAddr>, limit: Duration) -> bool {
+fn any_answers(candidates: Vec<std::net::SocketAddr>, limit: Duration, connect: Connect) -> bool {
     if candidates.is_empty() || limit.is_zero() {
         return false;
     }
@@ -152,7 +165,7 @@ fn any_answers(candidates: Vec<std::net::SocketAddr>, limit: Duration) -> bool {
     for a in candidates {
         let tx = tx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(TcpStream::connect_timeout(&a, limit).is_ok());
+            let _ = tx.send(connect(a, limit));
         });
     }
     drop(tx);
@@ -194,6 +207,18 @@ mod tests {
         assert!(!smb_drive('C'));
     }
 
+    /// A server that never answers: the attempt waits out its whole time. Stood in for rather than reached, because a VPN or
+    /// proxy on a TUN adapter answers every address itself (a TEST-NET or unused private address connected in 1 to 25 ms here).
+    fn silent(_: std::net::SocketAddr, limit: Duration) -> bool {
+        std::thread::sleep(limit);
+        false
+    }
+
+    /// The silent stand-in for 10.255.255.1, a real connection for everything else.
+    fn silent_or_tcp(a: std::net::SocketAddr, limit: Duration) -> bool {
+        if a.ip() == std::net::Ipv4Addr::new(10, 255, 255, 1) { silent(a, limit) } else { tcp(a, limit) }
+    }
+
     /// Issue 1361: a server whose name gave an unreachable (link-local IPv6) address first and its IPv4 one second read as silent:
     /// the first try took the whole limit. Every address is tried at once, and any that answers is an answer.
     #[test]
@@ -201,13 +226,13 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         // (an address nobody answers: the connection waits until its time is up)
-        let silent: std::net::SocketAddr = format!("10.255.255.1:{port}").parse().unwrap();
+        let silent_addr: std::net::SocketAddr = format!("10.255.255.1:{port}").parse().unwrap();
         let open: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
         let t = Instant::now();
-        assert!(any_answers(vec![silent, open], Duration::from_millis(1500)));
+        assert!(any_answers(vec![silent_addr, open], Duration::from_millis(1500), silent_or_tcp));
         assert!(t.elapsed() < Duration::from_millis(1000), "took {:?}", t.elapsed());
         drop(listener);
-        assert!(!any_answers(vec![silent], Duration::from_millis(300)));
+        assert!(!any_answers(vec![silent_addr], Duration::from_millis(300), silent_or_tcp));
     }
 
     #[test]
@@ -220,13 +245,13 @@ mod tests {
 
     #[test]
     fn a_server_nobody_answers_is_told_within_the_limit() {
-        // (a documentation address, TEST-NET-1: nothing answers there)
+        // (a documentation address, TEST-NET-1, with the silent stand-in: see [`silent`])
         let t = Instant::now();
-        assert!(!answers("192.0.2.1"));
+        assert!(!answers_by("192.0.2.1", silent));
         assert!(t.elapsed() < ASK_FOR + Duration::from_millis(500), "took {:?}", t.elapsed());
         // the answer is kept: asked again, it comes at once
         let t = Instant::now();
-        assert!(!answers("192.0.2.1"));
+        assert!(!answers_by("192.0.2.1", silent));
         assert!(t.elapsed() < Duration::from_millis(50));
     }
 }

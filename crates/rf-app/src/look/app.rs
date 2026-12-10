@@ -140,6 +140,11 @@ fn handle(msg: Msg, cx: &mut App) {
                 LookManager::switch(p, cx);
             }
         }
+        Msg::Compare(a, b) => {
+            // (the type filter is not asked: two files were chosen to be compared, whatever they are)
+            super::system::app_source(cx);
+            LookManager::compare(a, b, cx);
+        }
         Msg::Close => LookManager::close(cx),
         Msg::Reload => {
             cx.set_global(LookSettings::load());

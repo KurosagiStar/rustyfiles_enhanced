@@ -701,19 +701,37 @@ mod mft {
 
     /// The best output type the decoder offers: float, else 16 / 24 / 32-bit integers
     /// (the widest). Returns the type, its bits per sample and whether it is float.
-    fn pick_output(t: &IMFTransform) -> Option<(IMFMediaType, u32, bool)> {
-        let mut best: Option<(IMFMediaType, u32, bool)> = None;
+    ///
+    /// One with `channels` channels comes first: the track's channel count is what the rest of
+    /// the player was told. Windows 10's Dolby Digital Plus decoder, after the first frame of a
+    /// stereo AC-3 / E-AC-3 track, offers 2-channel 16-bit, then 6-channel float, then 2-channel
+    /// float: taking the first float made the stereo track come out as 5.1 read as stereo, three
+    /// times as long and noise. Only when no type has that count is any other taken.
+    fn pick_output(t: &IMFTransform, channels: u32) -> Option<(IMFMediaType, u32, bool)> {
+        let mut offers = Vec::new();
         let mut i = 0;
         while let Ok(o) = unsafe { t.GetOutputAvailableType(0, i) } {
             i += 1;
             let bits = unsafe { o.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE) }.unwrap_or(16);
-            match unsafe { o.GetGUID(&MF_MT_SUBTYPE) } {
-                Ok(g) if g == MFAudioFormat_Float && bits == 32 => return Some((o, 32, true)),
-                Ok(g) if g == MFAudioFormat_PCM && matches!(bits, 16 | 24 | 32) && best.as_ref().is_none_or(|b| bits > b.1) => best = Some((o, bits, false)),
-                _ => {}
-            }
+            let ch = unsafe { o.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) }.ok();
+            let float = match unsafe { o.GetGUID(&MF_MT_SUBTYPE) } {
+                Ok(g) if g == MFAudioFormat_Float && bits == 32 => true,
+                Ok(g) if g == MFAudioFormat_PCM && matches!(bits, 16 | 24 | 32) => false,
+                _ => continue,
+            };
+            offers.push((o, bits, float, ch));
         }
-        best
+        let best = |same: bool| {
+            offers
+                .iter()
+                .filter(|o| !same || o.3 == Some(channels))
+                .fold(None::<&(IMFMediaType, u32, bool, Option<u32>)>, |b, o| match b {
+                    Some(b) if b.2 || (!o.2 && o.1 <= b.1) => Some(b),
+                    _ => Some(o),
+                })
+                .map(|o| (o.0.clone(), o.1, o.2))
+        };
+        best(true).or_else(|| best(false))
     }
 
     /// An audio decoder transform: packets in, interleaved `f32` out.
@@ -796,7 +814,7 @@ mod mft {
                 if !set {
                     return Err(gpu_err(&format!("{} input type ({name})", codec.name()), last_err.unwrap()));
                 }
-                let (o, obits, float) = pick_output(&t).ok_or(Error::Unsupported(codec.missing()))?;
+                let (o, obits, float) = pick_output(&t, channels as u32).ok_or(Error::Unsupported(codec.missing()))?;
                 t.SetOutputType(0, &o, 0).map_err(e("output type"))?;
                 let out_rate = o.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(rate);
                 let out_ch = o.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(channels as u32);
@@ -878,7 +896,7 @@ mod mft {
                         }
                         Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
                         Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                            let Some((c, bits, float)) = pick_output(&self.t) else {
+                            let Some((c, bits, float)) = pick_output(&self.t, self.channels as u32) else {
                                 return Err(Error::Unsupported("audio decoder offers no PCM output"));
                             };
                             self.t.SetOutputType(0, &c, 0).map_err(|e| gpu_err("output type", e))?;

@@ -15,8 +15,8 @@ pub const TOOLBAR_H: f32 = 52.0;
 /// The gap between the top of the monitor and the toolbar, logical px.
 pub const TOOLBAR_TOP: f32 = 20.0;
 
-/// The notice's size, logical px.
-pub const NOTICE_W: f32 = 344.0;
+/// The notice's size, logical px (wide enough for Metni kopyala and Kaydet beside the words).
+pub const NOTICE_W: f32 = 440.0;
 pub const NOTICE_H: f32 = 60.0;
 /// The gap between the bottom of the work area and the notice, logical px (clear of the dock's islands, which sit at the bottom).
 pub const NOTICE_BOTTOM: f32 = 96.0;
@@ -154,6 +154,25 @@ pub fn offers_save(o: &Outcome) -> bool {
     o.has_png && !matches!(o.saved, Some(Ok(_)))
 }
 
+/// What became of `Metni kopyala`: the text of the picture, read on this PC by Windows' own OCR engine, put on the clipboard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextRead {
+    Reading,
+    /// On the clipboard; the first line is shown.
+    Copied { first_line: String },
+    /// The engine found no text in the picture.
+    Empty,
+    /// Windows has no OCR language here.
+    NoLanguage,
+    Failed,
+}
+
+/// Whether the notice offers `Metni kopyala`: there is a picture, and its text has not been read yet (or reading it failed and may be
+/// tried again).
+pub fn offers_text(o: &Outcome, text: Option<&TextRead>) -> bool {
+    o.has_png && text.is_none_or(|t| *t == TextRead::Failed)
+}
+
 /// Whether the notice goes away now. It stays while the pointer is on it and while a save is going on.
 pub fn notice_expired(elapsed_ms: u64, hovered: bool, saving: bool) -> bool {
     !hovered && !saving && elapsed_ms >= NOTICE_MS
@@ -271,9 +290,9 @@ mod tests {
         let m = mon(0, 0, 1920, 1080, 1.0);
         let work = Rect::new(0, 0, 1920, 1040);
         let r = notice_rect(&m, &work);
-        assert_eq!((r.width(), r.height()), (344, 60));
+        assert_eq!((r.width(), r.height()), (440, 60));
         assert_eq!(r.bottom, 1040 - 96);
-        assert_eq!(r.left, (1920 - 344) / 2);
+        assert_eq!(r.left, (1920 - 440) / 2);
         // no work area known: the monitor stands in for it
         assert_eq!(notice_rect(&m, &Rect::default()).bottom, 1080 - 96);
         // a work area that is not on this monitor at all is not believed
@@ -373,6 +392,18 @@ mod tests {
         assert!(offers_save(&outcome(true, true, Some(false), true)), "an automatic save that failed can be tried by hand");
         assert!(!offers_save(&outcome(true, true, Some(true), true)), "already saved");
         assert!(!offers_save(&outcome(false, false, None, false)), "no picture");
+    }
+
+    #[test]
+    fn metni_kopyala_is_offered_once_while_there_is_a_picture_and_again_after_a_failure() {
+        let o = outcome(true, true, None, true);
+        assert!(offers_text(&o, None));
+        assert!(!offers_text(&o, Some(&TextRead::Reading)));
+        assert!(!offers_text(&o, Some(&TextRead::Copied { first_line: "x".into() })));
+        assert!(!offers_text(&o, Some(&TextRead::Empty)), "nothing more to find in the same picture");
+        assert!(!offers_text(&o, Some(&TextRead::NoLanguage)), "the same answer would come again");
+        assert!(offers_text(&o, Some(&TextRead::Failed)));
+        assert!(!offers_text(&outcome(false, false, None, false), None), "no picture");
     }
 
     #[test]

@@ -14,6 +14,10 @@ filmcraft-codecs.workspace = true
 filmcraft-frame.workspace = true
 filmcraft-color.workspace = true
 filmcraft-time.workspace = true
-windows.workspace = true
 # the local stream of a file being downloaded (HyperDownload): plain http to 127.0.0.1, no TLS
 ureq = { version = "3.5", default-features = false }
+# shrinking a frame to the window with a proper filter (the same crate and features as rf-win)
+fast_image_resize = { version = "6.2", features = ["only_u8x4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

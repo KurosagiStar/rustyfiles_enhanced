@@ -263,11 +263,11 @@ impl FolderView {
     }
 
     /// The name a row shows: while several items are renamed in place, the name an item is getting; else as [`row_name`] says.
-    pub(crate) fn row_label(&self, e: &rf_core::Entry, show_ext: bool, renamed: Option<&(std::sync::Arc<str>, std::sync::Arc<str>)>) -> String {
+    pub(crate) fn row_label(&self, e: &rf_core::Entry, ext: crate::folder_view::ExtDisplay, renamed: Option<&(std::sync::Arc<str>, std::sync::Arc<str>)>) -> String {
         self.multi
             .as_ref()
             .and_then(|m| m.shown_named(&e.name, e.modified_ms, e.created_ms))
-            .unwrap_or_else(|| crate::folder_view::row_name(e, show_ext, renamed))
+            .unwrap_or_else(|| crate::folder_view::row_name(e, ext, renamed))
     }
 
     /// Escape: the names stay as they were.

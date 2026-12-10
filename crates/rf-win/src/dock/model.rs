@@ -302,7 +302,7 @@ fn relaunch_icon(r: &Relaunch, exe: Option<&PathBuf>, has_icon: impl FnOnce(&Pat
 }
 
 /// The app for a running group, with the reading of a program's resource directory given, so the icon choice is tested without the disk.
-fn running_app_with(group: &str, tasks: &[Task], foreground: isize, has_icon: impl Fn(&Path) -> bool) -> DockApp {
+fn running_app_with(group: &str, tasks: &[Task], foreground: isize, has_icon: impl Fn(&Path) -> bool, knows_id: &dyn Fn(&str) -> bool) -> DockApp {
     let first = &tasks[0];
     let windows: Vec<isize> = tasks.iter().map(|t| t.hwnd).collect();
     if shown_by_explorer(group, first) {
@@ -313,16 +313,21 @@ fn running_app_with(group: &str, tasks: &[Task], foreground: isize, has_icon: im
         let name = if first.title.is_empty() { fallback_name(tasks) } else { first.title.clone() };
         return DockApp { key: group.to_string(), name, pinned: false, launch, icon, active: windows.contains(&foreground), windows };
     }
-    let packaged = first.app_id.as_deref().filter(|id| looks_packaged(id));
     // what the window asks to be started again with comes before its own program (see `tasklist::Relaunch`)
     let again = first.relaunch.as_ref();
-    let launch = match (packaged, again, &first.exe) {
+    // A browser's installed site whose window names nothing to start (a Chrome app window sets only its AppUserModelID) is known by
+    // that id, as a packaged app is: the shell's apps folder has it from the app's Start menu shortcut, with its icon and its start.
+    // By its program it was the browser, with the browser's icon, and a pin made from it started the browser.
+    // Only when the shell does know the id (`knows_id`): with the site's shortcut removed the id names nothing, and a pin made from it
+    // had no icon and started nothing; the browser's program is the better answer then.
+    let by_id = first.app_id.as_deref().filter(|id| looks_packaged(id) || (again.is_none() && is_web_app(&id.to_lowercase()) && knows_id(id)));
+    let launch = match (by_id, again, &first.exe) {
         (Some(id), _, _) => Some(Launch::Packaged(id.to_string())),
         (None, Some(r), _) => Some(Launch::Exe { path: r.program.clone(), args: r.args.clone() }),
         (None, None, Some(exe)) => Some(Launch::Exe { path: exe.clone(), args: String::new() }),
         (None, None, None) => None,
     };
-    let icon = match (packaged, again, &first.exe) {
+    let icon = match (by_id, again, &first.exe) {
         (Some(id), _, _) => IconSource::Packaged(id.to_string()),
         (None, Some(r), _) => relaunch_icon(r, first.exe.as_ref(), has_icon),
         (None, None, Some(exe)) => IconSource::File(exe.clone()),
@@ -335,7 +340,7 @@ fn running_app_with(group: &str, tasks: &[Task], foreground: isize, has_icon: im
 /// that are not pinned in the order of `groups` (the order the windows first appeared in), then a separator, then the Recycle Bin
 /// and the Downloads folder. A group is taken by the first pin that matches it and by no other.
 pub fn merge(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: isize) -> Vec<DockItem> {
-    let mut items = merge_with(pins, groups, foreground, super::iconload::has_own_icon_cached);
+    let mut items = merge_with(pins, groups, foreground, super::iconload::has_own_icon_cached, &apps_folder_knows);
     use_start_menu_icons(&mut items, super::linkicon::start_menu_icon);
     items
 }
@@ -352,7 +357,34 @@ fn use_start_menu_icons(items: &mut [DockItem], start_menu_icon: impl Fn(&Path) 
 
 /// `merge` with the choice of which program files have an icon of their own injected (issue 436: a pin can name a launcher stub
 /// whose shell picture is the generic document icon while its running window knows the real program).
-fn merge_with(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: isize, has_icon: impl Fn(&Path) -> bool) -> Vec<DockItem> {
+/// Whether the shell's apps folder has an app with this AppUserModelID (an installed site's Start menu shortcut gives it one). The
+/// island is built on the interface thread, so the shell is never waited for here: an id not asked about yet counts as known (the
+/// usual case, the site's shortcut is there) while a thread of its own asks the shell, and the answer, kept for five minutes, is
+/// used from the next listing on.
+fn apps_folder_knows(id: &str) -> bool {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static SEEN: Mutex<Option<HashMap<String, (Option<bool>, Instant)>>> = Mutex::new(None);
+    const KEEP: Duration = Duration::from_secs(300);
+    let Ok(mut m) = SEEN.lock() else { return true };
+    let m = m.get_or_insert_with(HashMap::new);
+    if let Some((known, at)) = m.get(id) && at.elapsed() < KEEP {
+        return known.unwrap_or(true);
+    }
+    let last = m.get(id).and_then(|(k, _)| *k).unwrap_or(true);
+    m.insert(id.to_string(), (m.get(id).and_then(|(k, _)| *k), Instant::now()));
+    let id = id.to_string();
+    std::thread::spawn(move || {
+        let known = super::pins::packaged_name(&id).is_some();
+        if let Ok(mut m) = SEEN.lock() {
+            m.get_or_insert_with(HashMap::new).insert(id, (Some(known), Instant::now()));
+        }
+    });
+    last
+}
+
+fn merge_with(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: isize, has_icon: impl Fn(&Path) -> bool, knows_id: &dyn Fn(&str) -> bool) -> Vec<DockItem> {
     let mut groups: Vec<Option<(String, Vec<Task>)>> = groups.into_iter().filter(|(_, t)| !t.is_empty()).map(Some).collect();
     let mut items = Vec::new();
     for pin in pins {
@@ -360,7 +392,7 @@ fn merge_with(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: 
         let (key, windows, running_icon) = match hit {
             Some(i) => {
                 let (k, t) = groups[i].take().unwrap_or_default();
-                let running_icon = if t.is_empty() { None } else { Some(running_app_with(&k, &t, foreground, &has_icon).icon) };
+                let running_icon = if t.is_empty() { None } else { Some(running_app_with(&k, &t, foreground, &has_icon, knows_id).icon) };
                 (k, t.iter().map(|t| t.hwnd).collect::<Vec<_>>(), running_icon)
             }
             None => (pin.aumid.clone().or_else(|| pin.exe.clone()).unwrap_or_else(|| pin.name.to_lowercase()), Vec::new(), None),
@@ -382,7 +414,7 @@ fn merge_with(pins: &[PinnedApp], groups: Vec<(String, Vec<Task>)>, foreground: 
         }));
     }
     for (k, t) in groups.into_iter().flatten() {
-        items.push(DockItem::App(running_app_with(&k, &t, foreground, &has_icon)));
+        items.push(DockItem::App(running_app_with(&k, &t, foreground, &has_icon, knows_id)));
     }
     items.push(DockItem::Separator);
     items.push(DockItem::Place(Place::RecycleBin));
@@ -559,7 +591,7 @@ mod tests {
 
     #[test]
     fn a_running_program_takes_the_picture_its_start_menu_shortcut_was_given() {
-        let mut items = merge_with(&[], vec![group(vec![task(1, r"C:\p\player.exe", None)]), group(vec![task(2, r"C:\o\other.exe", None)])], 0, |_| true);
+        let mut items = merge_with(&[], vec![group(vec![task(1, r"C:\p\player.exe", None)]), group(vec![task(2, r"C:\o\other.exe", None)])], 0, |_| true, &|_| true);
         let chosen = IconSource::File(PathBuf::from(r"C:\Users\u\AppData\Roaming\player\icons\official.ico"));
         use_start_menu_icons(&mut items, |p| (p == Path::new(r"C:\p\player.exe")).then(|| chosen.clone()));
         let icons: Vec<IconSource> = items.iter().filter_map(|i| if let DockItem::App(a) = i { Some(a.icon.clone()) } else { None }).collect();
@@ -617,9 +649,9 @@ mod tests {
             t
         };
         let pins = vec![pin("Argus", Some(stub), None)];
-        let items = merge_with(&pins, vec![group(vec![window()])], 0, |p| !p.to_string_lossy().contains("launcher"));
+        let items = merge_with(&pins, vec![group(vec![window()])], 0, |p| !p.to_string_lossy().contains("launcher"), &|_| true);
         assert_eq!(apps(&items)[0].icon, IconSource::File(PathBuf::from(real)), "a pinned stub yields to the window's program");
-        let items = merge_with(&pins, vec![group(vec![window()])], 0, |_| true);
+        let items = merge_with(&pins, vec![group(vec![window()])], 0, |_| true, &|_| true);
         assert_eq!(apps(&items)[0].icon, IconSource::File(PathBuf::from(stub)), "a launcher with its own icon keeps the pin's");
     }
 
@@ -712,7 +744,7 @@ mod tests {
         let DockItem::App(a) = &items[0] else { panic!("an app") };
         assert_eq!(a.launch, Some(Launch::Exe { path: PathBuf::from("C:/Steam/steam.exe"), args: "-foreground".into() }));
         assert_eq!(a.name, "Steam", "named after what is started, not after the helper");
-        let chosen = |has_icon: fn(&Path) -> bool| running_app_with("valve.steam.client", &[w.clone()], 0, has_icon).icon;
+        let chosen = |has_icon: fn(&Path) -> bool| running_app_with("valve.steam.client", &[w.clone()], 0, has_icon, &|_| true).icon;
         assert_eq!(chosen(|_| true), IconSource::File(PathBuf::from("C:/Steam/steam.exe")), "a launcher with an icon still supplies it");
         assert_eq!(chosen(|_| false), IconSource::File(PathBuf::from("C:/Steam/bin/cef/steamwebhelper.exe")), "a stub without one does not");
         // a pin of steam.exe (Steam's own shortcut) takes that window: not a pin and a second, running Steam
@@ -771,6 +803,27 @@ mod tests {
         let items = merge(&[web, browser], vec![group(vec![tab])], 0);
         assert!(matches!(&items[0], DockItem::App(a) if a.windows.is_empty()));
         assert!(matches!(&items[1], DockItem::App(a) if a.windows == vec![2]));
+    }
+
+    #[test]
+    fn an_installed_site_whose_window_names_no_command_is_known_by_its_id() {
+        // Measured: Chrome's "Orbit" app window sets its AppUserModelID only (no relaunch command, name or icon). By its program it
+        // was "Chrome" with Chrome's icon; the shell's apps folder knows the id from the app's Start menu shortcut.
+        const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        const ID: &str = "Chrome._crx_nmdapfmgcgajkdlodpddjgclnn";
+        let window = task(7, CHROME, Some(ID));
+        let items = merge_with(&[], vec![group(vec![window.clone()])], 0, |_| true, &|_| true);
+        let a = apps(&items)[0].clone();
+        assert_eq!(a.icon, IconSource::Packaged(ID.into()));
+        assert_eq!(a.launch, Some(Launch::Packaged(ID.into())));
+        // pinned from the dock, it is that app, not the browser
+        let pinned = crate::dock::ownpins::pin_from_app(&a).unwrap().to_pinned();
+        assert!(pin_matches(&pinned, &window.group(), std::slice::from_ref(&window)));
+        let tab = task(8, CHROME, Some("Chrome"));
+        // the site's shortcut removed: the shell knows no such id, and the window is the browser's as before
+        let gone = merge_with(&[], vec![group(vec![window.clone()])], 0, |_| true, &|_| false);
+        assert_eq!(apps(&gone)[0].icon, IconSource::File(CHROME.into()));
+        assert!(!pin_matches(&pinned, &tab.group(), std::slice::from_ref(&tab)));
     }
 
     #[test]
@@ -876,7 +929,7 @@ mod tests {
         let mut p = pin("Firefox", Some(r"C:\f\firefox.exe"), None);
         p.icon = IconSource::File(PathBuf::from(r"C:\icons\fox.ico"));
         let picture_is_an_icon = |f: &Path| super::super::iconload::is_picture_file(f);
-        let items = merge_with(&[p], vec![group(vec![task(7, r"C:\f\firefox.exe", None)])], 0, picture_is_an_icon);
+        let items = merge_with(&[p], vec![group(vec![task(7, r"C:\f\firefox.exe", None)])], 0, picture_is_an_icon, &|_| true);
         match items.into_iter().next() {
             Some(DockItem::App(a)) => assert_eq!(a.icon, IconSource::File(PathBuf::from(r"C:\icons\fox.ico"))),
             _ => panic!("an app"),

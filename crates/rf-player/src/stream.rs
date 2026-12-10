@@ -95,6 +95,7 @@ impl ByteReader for HttpReader {
 
 /// Opens a file being downloaded from its local stream; `name` gives its kind (its extension).
 pub fn open_stream(url: &str, name: &str) -> anyhow::Result<Media> {
+    crate::png::register();
     let reader = HttpReader::open(url)?;
     let src = open_reader_within(name, Arc::new(reader), &filmcraft_codecs::reader_openers(), &filmcraft_codecs::openers(), crate::source::WHOLE_FILE_MAX)
         .map_err(|e| anyhow!("{name}: {e}"))?;

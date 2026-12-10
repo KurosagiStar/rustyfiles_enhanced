@@ -11,25 +11,57 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use rayon::prelude::*;
 use rf_convert::{Picture, PictureFormat, PictureOptions};
 
+/// The source's EXIF note as the result is to carry it, when `options` ask for it and `format` holds one (JPEG, PNG, WebP).
+fn exif_for(source: &Path, format: PictureFormat, options: &PictureOptions) -> Option<Vec<u8>> {
+    if options.metadata == rf_convert::Metadata::Remove || !matches!(format, PictureFormat::Jpeg | PictureFormat::Png | PictureFormat::Webp) {
+        return None;
+    }
+    rf_convert::read_exif(source).and_then(|raw| rf_convert::prepare_exif(&raw, options.metadata))
+}
+
 /// One picture: `source` decoded, written as `format` into the folder it is in. Gives the new file.
+///
+/// Three ways in, by what the source is: a 16-bit PNG or TIFF going to PNG or TIFF stays 16-bit (the decoders below give 8 bits); an
+/// animation going to GIF, PNG or WebP keeps its frames; anything else is its first frame as 8-bit RGBA.
 pub fn picture(source: &Path, format: PictureFormat, options: &PictureOptions) -> anyhow::Result<PathBuf> {
     crate::shell::ensure_com();
+    let dir = source.parent().ok_or_else(|| anyhow::anyhow!("{} has no folder", source.display()))?;
+    let name = rf_convert::target_name(source, format.ext());
+    let exif = exif_for(source, format, options);
+    if matches!(format, PictureFormat::Png | PictureFormat::Tiff)
+        && let Some(deep) = rf_convert::read_deep(source)
+    {
+        let bytes = rf_convert::encode_deep(&deep, format, options, exif.as_deref())?;
+        drop(deep);
+        return Ok(rf_convert::write_new(dir, &name, &bytes)?);
+    }
     // a camera RAW file whole, through Windows' codec, never from the preview inside it
-    let decoded = if rf_convert::is_camera_raw(&rf_convert::ext_of(source)) {
+    let ext = rf_convert::ext_of(source);
+    let decoded = if rf_convert::is_camera_raw(&ext) {
         crate::look::decode::decode_raw_whole(source)?
+    } else if matches!(ext.as_str(), "svg" | "svgz") {
+        // (a drawing has no size of its own in pixels: it is drawn at the size asked for, not made big and then small)
+        crate::look::decode::decode_svg_whole(source, options.max_side.unwrap_or(u32::MAX))?
     } else {
         crate::look::decode::decode_whole(source)?
     };
-    let (frame, _) = decoded.frames.into_iter().next().ok_or_else(|| anyhow::anyhow!("the picture has no frame"))?;
-    let mut rgba = frame.data;
     // (the decoders here give BGRA)
-    for px in rgba.chunks_exact_mut(4) {
-        px.swap(0, 2);
-    }
-    let bytes = rf_convert::encode_picture(Picture { width: frame.width, height: frame.height, rgba: &rgba }, format, options)?;
-    drop(rgba);
-    let dir = source.parent().ok_or_else(|| anyhow::anyhow!("{} has no folder", source.display()))?;
-    Ok(rf_convert::write_new(dir, &rf_convert::target_name(source, format.ext()), &bytes)?)
+    let rgba_of = |mut data: Vec<u8>| {
+        for px in data.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        data
+    };
+    let bytes = if decoded.frames.len() > 1 && !options.first_frame_only && rf_convert::holds_animation(format) {
+        let frames: Vec<rf_convert::Frame> =
+            decoded.frames.into_iter().map(|(f, delay_ms)| rf_convert::Frame { width: f.width, height: f.height, rgba: rgba_of(f.data), delay_ms }).collect();
+        rf_convert::encode_animation(&frames, format, options)?
+    } else {
+        let (frame, _) = decoded.frames.into_iter().next().ok_or_else(|| anyhow::anyhow!("the picture has no frame"))?;
+        let rgba = rgba_of(frame.data);
+        rf_convert::encode_picture_with(Picture { width: frame.width, height: frame.height, rgba: &rgba }, format, options, exif.as_deref())?
+    };
+    Ok(rf_convert::write_new(dir, &name, &bytes)?)
 }
 
 /// What became of one file of a batch.
@@ -147,6 +179,81 @@ mod tests {
         let made = image::open(&out).unwrap();
         assert_ne!(stored.width(), stored.height(), "the sample has to be oblong for this to say anything");
         assert_eq!((made.width(), made.height()), (stored.height(), stored.width()), "orientation 6 is a quarter turn");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_animated_gif_keeps_its_frames_into_png_and_webp_and_gives_one_when_asked() {
+        use image::AnimationDecoder;
+        let (dir, files) = folder("anim", &["look/anim.gif"]);
+        let count = |path: &Path, format: PictureFormat| -> usize {
+            let bytes = std::fs::read(path).unwrap();
+            match format {
+                PictureFormat::Png => image::codecs::png::PngDecoder::new(std::io::Cursor::new(bytes)).unwrap().apng().unwrap().into_frames().count(),
+                _ => image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(bytes)).unwrap().into_frames().count(),
+            }
+        };
+        for format in [PictureFormat::Png, PictureFormat::Webp] {
+            let out = picture(&files[0], format, &PictureOptions::default()).unwrap();
+            assert_eq!(count(&out, format), 3, "{}", format.label());
+        }
+        let still = picture(&files[0], PictureFormat::Png, &PictureOptions { first_frame_only: true, ..Default::default() }).unwrap();
+        let d = image::codecs::png::PngDecoder::new(std::io::Cursor::new(std::fs::read(&still).unwrap())).unwrap();
+        assert!(d.is_apng().is_ok_and(|a| !a), "one frame, no animation");
+        // into a format with no frames: the first one
+        let jpg = picture(&files[0], PictureFormat::Jpeg, &PictureOptions::default()).unwrap();
+        assert!(image::open(&jpg).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_svg_becomes_a_picture_and_the_new_formats_are_written() {
+        let (dir, files) = folder("svg", &["look/a.svg", "look/a.png"]);
+        let out = picture(&files[0], PictureFormat::Png, &PictureOptions::default()).unwrap();
+        // (80 x 60 in the file; a small drawing is drawn at 1024 pixels, and at the size asked for when one is)
+        assert_eq!((image::open(&out).unwrap().width(), image::open(&out).unwrap().height()), (1024, 768));
+        let small = picture(&files[0], PictureFormat::Png, &PictureOptions { max_side: Some(200), ..Default::default() }).unwrap();
+        assert_eq!(image::open(&small).unwrap().width(), 200);
+        // (and bigger than the usual 1024 when that is what was asked for)
+        let big = picture(&files[0], PictureFormat::Png, &PictureOptions { max_side: Some(2000), ..Default::default() }).unwrap();
+        assert_eq!(image::open(&big).unwrap().width(), 2000);
+        let avif = picture(&files[1], PictureFormat::Avif, &PictureOptions { quality: 60, ..Default::default() }).unwrap();
+        assert_eq!(&std::fs::read(&avif).unwrap()[4..8], b"ftyp");
+        let lossy = picture(&files[1], PictureFormat::Webp, &PictureOptions::default()).unwrap();
+        assert!(image::open(&lossy).is_ok());
+        let ico = picture(&files[1], PictureFormat::Ico, &PictureOptions::default()).unwrap();
+        assert!(u16::from_le_bytes(std::fs::read(&ico).unwrap()[4..6].try_into().unwrap()) >= 2, "several sizes inside");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The camera's notes: left out as before, or carried over upright (the sample is marked as turned a quarter).
+    #[test]
+    fn exif_is_carried_over_only_when_asked_and_never_with_the_old_turn() {
+        let (dir, files) = folder("exif", &["look/rot6.jpg"]);
+        let plain = picture(&files[0], PictureFormat::Jpeg, &PictureOptions::default()).unwrap();
+        assert!(rf_convert::read_exif(&plain).is_none(), "nothing carried over unless asked");
+        let kept = picture(&files[0], PictureFormat::Jpeg, &PictureOptions { metadata: rf_convert::Metadata::Keep, ..Default::default() }).unwrap();
+        let note = rf_convert::read_exif(&kept).expect("the note is in the result");
+        assert_eq!(rf_convert::prepare_exif(&note, rf_convert::Metadata::Keep).unwrap(), note, "the turn already says 'not turned'");
+        let (a, b) = (image::open(&files[0]).unwrap(), image::open(&kept).unwrap());
+        assert_eq!((b.width(), b.height()), (a.height(), a.width()), "written upright");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_16_bit_tiff_stays_16_bit_into_png() {
+        let dir = std::env::temp_dir().join(format!("rf-convert-win-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (w, h) = (8u32, 6u32);
+        let words: Vec<u16> = (0..w * h).flat_map(|i| [i as u16 * 1000, 40_000 + i as u16, 7, 65_535]).collect();
+        let tif = rf_convert::encode_deep(&rf_convert::Deep { width: w, height: h, rgba16: words.clone() }, PictureFormat::Tiff, &PictureOptions::default(), None).unwrap();
+        std::fs::write(dir.join("deep.tif"), tif).unwrap();
+        let out = picture(&dir.join("deep.tif"), PictureFormat::Png, &PictureOptions::default()).unwrap();
+        assert_eq!(rf_convert::read_deep(&out).expect("16 bits still").rgba16, words);
+        // into a format of 8 bits it is the usual picture
+        let jpg = picture(&dir.join("deep.tif"), PictureFormat::Jpeg, &PictureOptions::default()).unwrap();
+        assert_eq!(image::open(&jpg).unwrap().width(), w);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

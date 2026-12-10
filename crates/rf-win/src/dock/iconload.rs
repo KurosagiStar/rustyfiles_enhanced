@@ -11,6 +11,11 @@
 //!    frame as it is and stays what it was.
 //! 3. the shell, for places and for everything the above cannot read.
 //! 4. the icon a window has set itself, LAST: it is the 32 px `WM_GETICON` picture of a program that may have a big one in its file.
+//!    It LEADS when it is not the program's picture and the app has one window: Windows' taskbar draws the window's icon, and some
+//!    programs host a whole other app in a window of their runtime (a WeChat mini program's own logo is set on the WeChat web engine's
+//!    window; its file's icon is the generic engine one the dock used to draw). A group of several windows is pictured after the app,
+//!    as the taskbar's group button is. The two are compared at a small size: equal pictures keep the program's frames above, which
+//!    have more pixels than a window's 32 px icon.
 //!
 //! Blocking (the disk, the shell): a worker thread only.
 
@@ -71,8 +76,12 @@ pub fn rank(srcs: &[IconSource]) -> Vec<usize> {
     order
 }
 
-/// Loads the icon of the first source of `srcs` (in [`rank`] order) that gives a picture, for the biggest of `sizes` (ascending), and
-/// returns one picture per size.
+/// The size two pictures are compared at: the sizes a window sets its icon in, without the detail that differs only because one tool
+/// rendered the logo and another did not.
+const COMPARE_PX: u32 = 32;
+
+/// Loads the icon of the first source of `srcs` (in [`rank`] order, but with a window's own icon first when it is not the program's
+/// picture) that gives a picture, for the biggest of `sizes` (ascending), and returns one picture per size.
 pub fn load_levels(srcs: &[IconSource], sizes: &[u32]) -> anyhow::Result<Loaded> {
     load_levels_with(srcs, sizes, fetch)
 }
@@ -82,7 +91,7 @@ pub fn load_levels(srcs: &[IconSource], sizes: &[u32]) -> anyhow::Result<Loaded>
 fn load_levels_with(srcs: &[IconSource], sizes: &[u32], get: impl Fn(&IconSource, u32) -> anyhow::Result<(Bgra, Used)>) -> anyhow::Result<Loaded> {
     let need = sizes.iter().copied().max().ok_or_else(|| anyhow::anyhow!("no size asked for"))?;
     let mut first_error = None;
-    for i in rank(srcs) {
+    for i in order(srcs) {
         match get(&srcs[i], need) {
             Ok((raw, used)) => {
                 let native_px = raw.width.max(raw.height);
@@ -95,6 +104,68 @@ fn load_levels_with(srcs: &[IconSource], sizes: &[u32], get: impl Fn(&IconSource
         }
     }
     Err(first_error.unwrap_or_else(|| anyhow::anyhow!("no icon source")))
+}
+
+/// [`rank`], but with the first window whose icon is its own moved to the front: Windows' taskbar draws the window's icon, so a mini
+/// program hosted in a web engine's window shows the mini program's logo, not the engine's. Public so the probe counts the order the
+/// dock loads in.
+pub fn order(srcs: &[IconSource]) -> Vec<usize> {
+    let mut order = rank(srcs);
+    if let Some(own) = own_window_icon(srcs) {
+        if let Some(at) = order.iter().position(|&i| i == own) {
+            order.remove(at);
+            order.insert(0, own);
+        }
+    }
+    order
+}
+
+/// The window in `srcs` whose icon is not the app's program picture, when the chain starts with the program itself and the app has
+/// one window. A group of several windows is pictured after the app, as the taskbar's group button is: the window in front must not
+/// stand for the rest (QQ's mini programs and its mini-program center would each lend their icon to QQ's button as they took the
+/// focus), while a lone window can be another app in a runtime's window (a WeChat mini program). A pin's chosen picture (issue 785)
+/// and a package's logo keep their place, and a web app's own icon resource is what its window sets too.
+fn own_window_icon(srcs: &[IconSource]) -> Option<usize> {
+    let windows: Vec<usize> = srcs.iter().enumerate().filter_map(|(i, s)| matches!(s, IconSource::Window(_)).then_some(i)).collect();
+    let [window] = windows.as_slice() else { return None };
+    let program = match srcs.first() {
+        Some(IconSource::File(p)) if is_program(p) => p,
+        _ => return None,
+    };
+    let h = match &srcs[*window] {
+        IconSource::Window(h) => *h,
+        _ => return None,
+    };
+    window_icon_differs(program, h).then_some(*window)
+}
+
+/// Whether the icon a window sets for itself is a different picture from its program's. A window with no icon of its own, or a
+/// program whose icon cannot be read, answers no (the program's frames are used as before).
+fn window_icon_differs(program: &Path, window: isize) -> bool {
+    let (Some(own), Some(app)) = (super::icons::window_icon(window, COMPARE_PX), program_frame(program, 0, COMPARE_PX)) else {
+        return false;
+    };
+    !same_picture(&own, &app)
+}
+
+/// Whether two pictures are the same icon: at [`COMPARE_PX`], all but a few pixels are the same drawing. (Measured: one logo from a
+/// program's 32 px frame and from a window's 48 px one differed on 3 % of the pixels; a mini program's logo and its runtime's icon on
+/// 95 %.) Pure.
+fn same_picture(a: &Bgra, b: &Bgra) -> bool {
+    let (a, b) = (super::resample::square(a, COMPARE_PX), super::resample::square(b, COMPARE_PX));
+    let mut differing = 0usize;
+    for (p, q) in a.data.chunks_exact(4).zip(b.data.chunks_exact(4)) {
+        if p.iter().zip(q).any(|(x, y)| x.abs_diff(*y) > 24) {
+            differing += 1;
+        }
+    }
+    // one pixel in ten: anti-aliasing and a frame's own size never add up to that, a replaced logo always does
+    differing * 10 <= (COMPARE_PX * COMPARE_PX) as usize
+}
+
+/// Whether a path names a program or a library whose icon is its own (not a picture chosen for a shortcut).
+fn is_program(p: &Path) -> bool {
+    matches!(ext_of(p).as_str(), "exe" | "dll" | "scr" | "cpl" | "ocx" | "mui")
 }
 
 /// One picture at exactly `px`, from the best source (the Start panel's tiles and the app menu, which draw an icon at one size).
@@ -543,6 +614,78 @@ mod tests {
     fn nothing_to_ask_for_is_an_error() {
         assert!(load_levels(&[IconSource::File("x".into())], &[]).is_err());
         assert!(load_levels(&[], &[44]).is_err());
+    }
+
+    #[test]
+    fn the_same_logo_from_two_sources_is_the_same_picture() {
+        // (measured on Windows 11 10.0.26300: one logo from a program's 32 px frame and from a window's 48 px icon differed on 3 % of
+        // the pixels; a mini program's logo and its runtime's file icon on 95 %)
+        let a = Bgra { width: 32, height: 32, data: vec![200; 32 * 32 * 4] };
+        let b = Bgra { width: 48, height: 48, data: vec![200; 48 * 48 * 4] };
+        assert!(same_picture(&a, &b), "the same plain picture at two sizes");
+        let mut colour = a.clone();
+        colour.data.chunks_exact_mut(4).for_each(|p| p[0] = 10);
+        assert!(!same_picture(&a, &colour), "another colour is another picture");
+        let mut edges = a.clone();
+        edges.data.chunks_exact_mut(4).take(100).for_each(|p| p[1] = 0);
+        assert!(same_picture(&a, &edges), "10 % of the pixels may differ: 3 % did");
+        let mut other = a.clone();
+        other.data.chunks_exact_mut(4).take(400).for_each(|p| p[1] = 0);
+        assert!(!same_picture(&a, &other), "more than 10 % is a different picture");
+    }
+
+    #[test]
+    fn only_a_program_s_own_file_is_compared_with_a_window_s_icon() {
+        assert!(is_program(Path::new(r"C:\x\a.exe")) && is_program(Path::new(r"C:\x\a.dll")));
+        assert!(!is_program(Path::new(r"C:\x\a.ico")) && !is_program(Path::new(r"C:\x\a.png")));
+        // a pin's chosen picture (a shortcut's icon location) is a Resource, and a package's logo a Packaged: neither is compared
+        let picture = [IconSource::Resource { file: r"C:\x\a.ico".into(), index: 0 }, IconSource::Window(1)];
+        assert_eq!(order(&picture), vec![0, 1]);
+        let package = [IconSource::Packaged("p_x!a".into()), IconSource::Window(1)];
+        assert_eq!(order(&package), vec![0, 1]);
+    }
+
+    #[test]
+    fn a_group_of_several_windows_keeps_the_app_s_icon() {
+        // (QQ: the main window, the mini-program center and each mini program set different icons; the group stands for QQ, so the
+        // program's icon is drawn whatever is in front)
+        let srcs = [IconSource::File(r"C:\Windows\explorer.exe".into()), IconSource::Window(1), IconSource::Window(2)];
+        assert_eq!(order(&srcs), vec![0, 1, 2], "the program first: no window of a group lends its icon to the whole");
+    }
+
+    #[test]
+    fn a_window_that_sets_its_own_icon_leads_the_chain() {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, ICON_BIG, IDI_APPLICATION, LoadIconW, SendMessageW, ShowWindow, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WM_SETICON,
+            WS_OVERLAPPEDWINDOW,
+        };
+        let class = crate::wide::wide("STATIC");
+        let title = crate::wide::wide("rf icon test");
+        unsafe {
+            let h = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                windows::core::PCWSTR(class.as_ptr()),
+                windows::core::PCWSTR(title.as_ptr()),
+                WS_OVERLAPPEDWINDOW,
+                -4000,
+                -4000,
+                200,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            let own = LoadIconW(None, IDI_APPLICATION).unwrap();
+            SendMessageW(h, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(own.0 as isize)));
+            // explorer's icon is not the generic application one: the window's own picture is asked for first
+            let srcs = [IconSource::File(r"C:\Windows\explorer.exe".into()), IconSource::Window(h.0 as isize)];
+            assert_eq!(order(&srcs), vec![1, 0]);
+            let _ = DestroyWindow(h);
+        }
     }
 
     // The tests below only read: the files of every Windows.

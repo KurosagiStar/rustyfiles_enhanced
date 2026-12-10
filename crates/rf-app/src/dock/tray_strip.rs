@@ -359,8 +359,8 @@ fn refresh(cx: &mut App) {
         RefreshPlan::WaitForOrder => return,
         RefreshPlan::Apply => {}
     }
-    // (the strip's room is a quarter of the screen in dock units: the cells are dock units wide)
-    let size = super::look::dock_size(cx);
+    // (the strip's room is a quarter of the screen in side-island dock units: the cells are dock units wide)
+    let size = host::side_size_on(host::MonId::HOME, cx);
     let work_width = host::home_work(cx).map(|(scale, work)| work.width() as f32 / (scale * size).max(0.01));
     // (the hidden-icons panel is drawn at the monitor's scale, not the dock's size: its limits are the work area in those px)
     let panel_limits = host::home_work(cx).map(|(scale, work)| ts::OvfLimits::for_work(work.width() as f32 / scale.max(0.01), work.height() as f32 / scale.max(0.01)));
@@ -455,7 +455,7 @@ fn read_order(cx: &mut App) {
 /// The right island's visible glass and the device px per dock unit (the monitor's scale times the dock's size): what the strip's cells
 /// and chevron are placed with. (The overflow panel's own cells keep the monitor's scale: see `source_rect`.)
 fn glass_and_unit(cx: &App) -> Option<(Rect, f32)> {
-    Some((host::current_glass_rect_on(host::MonId::HOME, Kind::Right, cx)?, rf_win::dock::size::unit(host::home_work(cx)?.0, super::look::dock_size(cx))))
+    Some((host::current_glass_rect_on(host::MonId::HOME, Kind::Right, cx)?, host::side_unit_on(host::MonId::HOME, cx)?))
 }
 
 /// What the strip shows now, for the right island's empty-glass test (`empty.rs`): `None` without a strip.
@@ -614,8 +614,8 @@ pub fn strip_element(pal: Palette, cx: &App) -> Option<AnyElement> {
         return None;
     }
     report_rects(cx);
-    // every length below is a dock unit (the default size's logical px) times the dock's size factor
-    let k = super::look::dock_size(cx);
+    // every length below is a dock unit (the default size's logical px) times the side islands' size factor
+    let k = host::side_size_on(host::MonId::HOME, cx);
     let ring = accent(cx);
     let (hover_bg, drop_bg) = (pal.hover_fill().hsla(), with_alpha(ring, 0.35));
     // the cell a button is held on (until it turns into a drag, which has its own look): the press plate

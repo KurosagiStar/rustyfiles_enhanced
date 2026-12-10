@@ -20,12 +20,8 @@ path = "src/bin/directlook.rs"
 ureq = { version = "3.5", features = ["socks-proxy"] }
 sha2.workspace = true
 rf-core.workspace = true
-rf-win.workspace = true
-rf-elevate = { path = "../rf-elevate" }
 # the Open/Save dialog request types (the DLL itself is a separate build output)
 rf-dialog = { path = "../rf-dialog" }
-# installer and auto-update (GitHub Releases)
-velopack = "=1.2.161"
 rf-archive.workspace = true
 rf-convert.workspace = true
 rf-nearby.workspace = true
@@ -35,8 +31,6 @@ gpui-kit.workspace = true
 anyhow.workspace = true
 log.workspace = true
 env_logger = "0.11"
-# Our fork (github.com/gelenmedya/gpui-pre-windows, hybrid GPU/CPU renderer); `gpui_windows::hybrid` is the public API.
-gpui-pre-windows = "0.3.11"
 parking_lot.workspace = true
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }
 serde.workspace = true
@@ -52,11 +46,19 @@ crossbeam-channel.workspace = true
 futures.workspace = true
 image.workspace = true
 raw-window-handle.workspace = true
-windows-registry = "0.6"
 chrono.workspace = true
-windows.workspace = true
 unicode-bidi = "0.3"
 unicode-segmentation = "1"
+
+[target.'cfg(windows)'.dependencies]
+rf-win.workspace = true
+rf-elevate = { path = "../rf-elevate" }
+# installer and auto-update (GitHub Releases)
+velopack = "=1.2.161"
+# Our fork (github.com/gelenmedya/gpui-pre-windows, hybrid GPU/CPU renderer); `gpui_windows::hybrid` is the public API.
+gpui-pre-windows = "0.3.11"
+windows-registry = "0.6"
+windows.workspace = true
 
 [dev-dependencies]
 png = "0.18"
@@ -65,5 +67,5 @@ memchr = "2"
 zstd.workspace = true
 rf-win = { path = "../rf-win", features = ["test-support"] }
 
-[build-dependencies]
+[target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

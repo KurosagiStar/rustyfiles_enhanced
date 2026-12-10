@@ -293,7 +293,12 @@ mod tests {
         use windows::Win32::Foundation::RECT;
         use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
         use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_CAPTION, WS_CLIPCHILDREN};
+        use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
         use windows::core::w;
+        // The window is made as the dock's are, in a per-monitor-aware thread. The test program itself is not DPI aware, and DWM's
+        // frame bounds are not virtualised for such a window: on a display at 150 % they came 1.5 times the rectangle, the rest
+        // of the test's coordinates did not, and the last check failed on that PC (and only there).
+        let before_dpi = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let h = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WS_CAPTION | WS_CLIPCHILDREN, 300, 200, 220, 174, None, None, None, None) }.expect("a hidden window");
         let key = h.0 as isize;
         let before = frame_insets(key);
@@ -318,6 +323,7 @@ mod tests {
         assert_eq!(frame_insets(key), [0; 4]);
         unsafe { DestroyWindow(h) }.expect("destroyed");
         assert!(!is_frameless(key), "forgotten with the window");
+        unsafe { SetThreadDpiAwarenessContext(before_dpi) };
     }
 
     #[test]

@@ -29,23 +29,31 @@ impl Global for SysState {}
 enum Event {
     Audio(AudioSnapshot),
     Network(NetworkSnapshot),
+    Power(rf_win::sysstatus::power::BatterySnapshot),
 }
 
-/// Starts following the sound and the network. Called once, when the dock's islands exist.
+/// Starts following the sound, network, and battery. Called once, when the dock's islands exist.
 pub fn start(right: Entity<RightIsland>, cx: &mut App) {
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<Event>();
     let to_audio = tx.clone();
     let a = audio::subscribe(move |s| {
         let _ = to_audio.unbounded_send(Event::Audio(s.clone()));
     });
+    let to_net = tx.clone();
     let n = network::subscribe(move |s| {
-        let _ = tx.unbounded_send(Event::Network(s.clone()));
+        let _ = to_net.unbounded_send(Event::Network(s.clone()));
     });
     let battery = rf_win::sysstatus::power::read();
     let laptop = battery.present;
-    cx.set_global(SysState { audio: audio::snapshot(), network: network::snapshot(), battery, _subs: vec![a, n] });
-    // the battery is read again every 30 s (a cheap call; the change notification has one follower, the control centre's): only on
-    // a machine that has one
+    let mut subs = vec![a, n];
+    if laptop {
+        let to_power = tx.clone();
+        subs.push(rf_win::sysstatus::power::subscribe(move |b| {
+            let _ = to_power.unbounded_send(Event::Power(b));
+        }));
+    }
+    cx.set_global(SysState { audio: audio::snapshot(), network: network::snapshot(), battery, _subs: subs });
+    // fallback poll every 30 s in case firmware delays updating BatteryFlag without another power event
     if laptop {
         let right = right.clone();
         cx.spawn(async move |cx| {
@@ -67,11 +75,15 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
     }
     cx.spawn(async move |cx| {
         while let Some(ev) = rx.next().await {
-            cx.update(|cx| {
-                // (updating the global tells whoever observes it: the control centre, while it is open)
+            let _ = cx.update(|cx| {
+                if matches!(&ev, Event::Power(b) if cx.try_global::<SysState>().is_some_and(|s| s.battery == *b)) {
+                    return;
+                }
+                // (updating the global tells whoever observes it: the islands and the control centre, while it is open)
                 cx.update_global::<SysState, _>(|s, _| match ev {
                     Event::Audio(a) => s.audio = Some(a),
                     Event::Network(n) => s.network = Some(n),
+                    Event::Power(b) => s.battery = b,
                 });
                 right.update(cx, |_, cx| cx.notify());
             });

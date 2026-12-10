@@ -24,6 +24,17 @@ fn decodes_frames_of_each_codec() {
     }
 }
 
+/// A QuickTime file whose frames are PNG pictures (red, half transparent): FilmCraft has no decoder
+/// for them, ours (Windows' PNG decoder) gives the picture with its alpha.
+#[test]
+fn decodes_png_frames_of_a_mov() {
+    let m = open(&data("png.mov")).unwrap();
+    let fr = m.frame_at(0.5).unwrap();
+    assert_eq!((fr.width, fr.height), (160, 90));
+    let rf_player::Planes::Rgba8(px) = &fr.planes else { panic!("not RGBA") };
+    assert_eq!(&px[..4], &[255, 0, 0, 127]);
+}
+
 #[test]
 fn audio_only_file() {
     let m = open(&data("silent.mp3")).unwrap();

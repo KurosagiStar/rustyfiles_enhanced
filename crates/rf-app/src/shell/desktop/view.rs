@@ -198,6 +198,9 @@ pub struct DesktopView {
     wall_busy: bool,
     /// ... and which wallpaper setting it was made for, so that a picture of the old setting is thrown away.
     wall_gen: u64,
+    /// Cover mode: a live wallpaper app is actively drawing behind this monitor's cover window, so
+    /// this view leaves its background transparent instead of drawing the static wallpaper.
+    live_active: bool,
     // misc
     wrap: HashMap<WrapKey, Lines>,
     /// How many lines each item's label has in the last frame (its click area follows).
@@ -374,6 +377,7 @@ impl DesktopView {
             wall_asked: None,
             wall_busy: false,
             wall_gen: 0,
+            live_active: false,
             wrap: HashMap::new(),
             line_counts: HashMap::new(),
             touched: false,
@@ -403,6 +407,19 @@ impl DesktopView {
             self.cover = Some(hwnd);
             self.hot_sent.clear();
         }
+    }
+
+    /// Cover mode: whether a live wallpaper app is actively drawing on this monitor right now.
+    /// While `false`, the cover draws the user's normal static wallpaper instead of blackness.
+    pub fn set_live_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.live_active == active {
+            return;
+        }
+        self.live_active = active;
+        if active {
+            self.drop_wallpaper(cx);
+        }
+        cx.notify();
     }
 
     /// The Desktop folders changed (the host's watcher heard it once, for all the monitors' views).
@@ -700,6 +717,18 @@ impl DesktopView {
     /// The wallpaper is wanted at `want` pixels. ONE picture is made at a time: decoding a large picture takes a hundred megabytes and
     /// seconds of a core, so a window that is dragged to a new size must not start another while the last one is still running. A
     /// request that comes in meanwhile is only noted; when the running one ends, the newest is started.
+    /// Releases any decoded static wallpaper texture when live wallpaper mode leaves the cover transparent.
+    fn drop_wallpaper(&mut self, cx: &mut Context<Self>) {
+        if self.wall.is_none() && self.wall_asked.is_none() {
+            return;
+        }
+        self.wall_asked = None;
+        self.wall_gen = self.wall_gen.wrapping_add(1);
+        if let Some(old) = self.wall.take() {
+            cx.defer(move |cx| cx.drop_image(old.image, None));
+        }
+    }
+
     fn want_wallpaper(&mut self, want: Size, cx: &mut Context<Self>) {
         if self.wall_src.is_none() || self.backend.is_none() {
             return;
@@ -760,7 +789,9 @@ impl DesktopView {
                         // the GPU atlas keeps an uploaded image until it is told to let go
                         cx.defer(move |cx| cx.drop_image(old.image, None));
                     }
-                } else if v.wall_asked.is_some_and(|a| a != want && v.wall.as_ref().is_none_or(|w| w.size != a)) || v.wall_gen != gen_now {
+                } else if v.wall_asked.is_some()
+                    && (v.wall_asked.is_some_and(|a| a != want && v.wall.as_ref().is_none_or(|w| w.size != a)) || v.wall_gen != gen_now)
+                {
                     // the size (or the setting) changed while this one was being made: the newest is wanted now
                     v.start_wallpaper(cx);
                 }
@@ -1124,29 +1155,35 @@ impl Render for DesktopView {
         // cover mode: the window is the monitor less one pixel row, and the canvas is the whole monitor: shown 1:1, never scaled by that row
         self.map = if self.cover.is_some() { Mapping::full(canvas_px, window.scale_factor()) } else { Mapping::new(canvas_px, (vw, vh), window.scale_factor()) };
         let (sw, sh) = self.map.shown_size();
-        // the wallpaper is made for the physical size it is shown at
-        let want = Size::new((sw * window.scale_factor()).round().max(1.0) as u32, (sh * window.scale_factor()).round().max(1.0) as u32);
-        self.want_wallpaper(want, cx);
+        let (show_ext, thumbs, radius) = {
+            let settings = cx.global::<crate::settings::Settings>();
+            (settings.show_extensions, settings.show_thumbnails, f32::from(settings.desktop_corner_radius))
+        };
+        let live_wallpaper = self.cover.is_some() && self.live_active;
+        if live_wallpaper {
+            self.drop_wallpaper(cx);
+        } else {
+            // the wallpaper is made for the physical size it is shown at
+            let want = Size::new((sw * window.scale_factor()).round().max(1.0) as u32, (sh * window.scale_factor()).round().max(1.0) as u32);
+            self.want_wallpaper(want, cx);
+        }
 
-        let settings = cx.global::<crate::settings::Settings>();
-        let (show_ext, thumbs) = (settings.show_extensions, settings.show_thumbnails);
         let frame = match (self.tl, self.backend.as_ref()) {
             (Some(tl), Some(b)) => Some(Frame { p, tl, show_ext, thumbs, shadow: b.label_shadow, font: self.map.len(tl.font as f32), icon_px: tl.icon }),
             _ => None,
         };
 
-        // the wallpaper, or the background colour until it is there
+        // the wallpaper, or the background colour until it is there (omitted while live wallpaper apps draw behind the transparent cover)
         let bg = self.wall_src.as_ref().map_or(Rgb(32, 32, 32), |w| w.background);
         // Rounded corners, when the setting asks for them, with black behind them: all four, also where two monitors meet (the
         // user's choice). The radius is in logical px, so it looks the same on every monitor's scale. The bottom pixel row is not
         // this window's (`cover::geometry`); the black under the bottom corners there is `rf_win::desktop::cornerpatch`.
-        let radius = cx.try_global::<crate::settings::Settings>().map_or(0.0, |s| f32::from(s.desktop_corner_radius));
-        let wallpaper: AnyElement = match &self.wall {
+        let wallpaper: Option<AnyElement> = (!live_wallpaper).then(|| match &self.wall {
             Some(w) => img(w.image.clone()).absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).object_fit(ObjectFit::Fill).rounded(px(radius)).into_any_element(),
             None => div().absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).bg(rgb_of(bg)).rounded(px(radius)).into_any_element(),
-        };
+        });
         // (what shows behind a rounded corner: black, as a screen's own corner would be)
-        let behind = (radius > 0.0).then(|| div().absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).bg(gpui_kit::black()));
+        let behind = (!live_wallpaper && radius > 0.0).then(|| div().absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).bg(gpui_kit::black()));
 
         let mut tiles: Vec<AnyElement> = Vec::new();
         let mut ghosts: Vec<AnyElement> = Vec::new();
@@ -1236,8 +1273,9 @@ impl Render for DesktopView {
             .w_full()
             .h(px(vh))
             .flex_shrink_0()
-            .overflow_hidden()
-            .bg(p.card_bg)
+            .overflow_hidden();
+        let area = if live_wallpaper { area } else { area.bg(p.card_bg) };
+        let area = area
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.on_background_down(ev, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, _: &MouseDownEvent, window, cx| this.on_background_right(window, cx)))
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.on_wheel(ev, cx)))
@@ -1245,7 +1283,7 @@ impl Render for DesktopView {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| this.on_external_drop_background(paths, window, cx)))
             .child(events)
             .children(behind)
-            .child(wallpaper)
+            .children(wallpaper)
             .children(tiles)
             .children(outline)
             .children(ghosts)

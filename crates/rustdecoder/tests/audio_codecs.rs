@@ -225,29 +225,32 @@ fn mp3_mp4() {
     lossy("cd_mp3.mp4", 48000, 2, MP3, 1e-4, 5e-5, 1152, -528);
 }
 
+// AC-3 / E-AC-3: Microsoft's Dolby Digital Plus decoder (Windows 10 22H2) starts its sound 32 frames
+// later than the signal, which ffmpeg does not (measured against the source sine: ffmpeg 0, it 32).
+// Not corrected, like Vorbis' 128. Machines without that decoder skip these.
 #[test]
 fn ac3_mkv() {
-    lossy("cd_ac3.mkv", 48000, 2, AC3, 0.01, 1e-3, 1536, 0);
+    lossy("cd_ac3.mkv", 48000, 2, AC3, 0.01, 1e-3, 1536, 32);
 }
 
 #[test]
 fn ac3_mp4() {
-    lossy("cd_ac3.mp4", 48000, 2, AC3, 0.01, 1e-3, 1536, 0);
+    lossy("cd_ac3.mp4", 48000, 2, AC3, 0.01, 1e-3, 1536, 32);
 }
 
 #[test]
 fn ac3_51_mkv() {
-    lossy("cd_ac3_51.mkv", 48000, 6, AC3_51, 0.01, 1e-3, 1536, 0);
+    lossy("cd_ac3_51.mkv", 48000, 6, AC3_51, 0.01, 1e-3, 1536, 32);
 }
 
 #[test]
 fn eac3_mkv() {
-    lossy("cd_eac3.mkv", 48000, 2, EAC3, 0.01, 1e-3, 1536, 0);
+    lossy("cd_eac3.mkv", 48000, 2, EAC3, 0.01, 1e-3, 1536, 32);
 }
 
 #[test]
 fn eac3_mp4() {
-    lossy("cd_eac3.mp4", 48000, 2, EAC3, 0.01, 1e-3, 1536, 0);
+    lossy("cd_eac3.mp4", 48000, 2, EAC3, 0.01, 1e-3, 1536, 32);
 }
 
 #[test]

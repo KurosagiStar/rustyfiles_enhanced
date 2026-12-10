@@ -252,7 +252,7 @@ mod tests {
         assert!(ok);
         let mut kids = Vec::new();
         rf_win::shellfolder::list(&zip.to_string_lossy(), &|| false, &mut |b| kids.extend(b)).unwrap();
-        let on_disk = ShellChild { name: "x".into(), parsing: src.to_string_lossy().into(), is_folder: false, fs_path: Some(src.clone()), size: None, modified_ms: None };
+        let on_disk = ShellChild { name: "x".into(), parsing: src.to_string_lossy().into(), is_folder: false, fs_path: Some(src.clone()), size: None, modified_ms: None, created_ms: None };
         kids.push(on_disk);
         let real = copy_to_temp(&kids).unwrap();
         assert_eq!(real.len(), 2, "{real:?}");

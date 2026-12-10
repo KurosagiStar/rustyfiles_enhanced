@@ -184,6 +184,11 @@ pub fn svg_thumbnail(path: &Path, size: u32) -> Option<Bgra> {
 }
 
 fn svg(bytes: &[u8], max_side: u32) -> anyhow::Result<Decoded> {
+    svg_sized(bytes, max_side, false)
+}
+
+/// `exact`: the converter asked for this longest side, so a small drawing is drawn that big too (the viewer stops at 1024).
+fn svg_sized(bytes: &[u8], max_side: u32, exact: bool) -> anyhow::Result<Decoded> {
     use resvg::{tiny_skia, usvg};
     let mut opt = usvg::Options::default();
     // sistem yazı tipleri yalnız metin içeren SVG'de gerekir; yüklemesi pahalı, bir kez yapılır
@@ -202,7 +207,7 @@ fn svg(bytes: &[u8], max_side: u32) -> anyhow::Result<Decoded> {
     let (w, h) = (size.width().max(1.0), size.height().max(1.0));
     // küçük SVG'ler net görünsün diye en az 1024 piksele büyütülür
     let target = max_side.min(4096).max(1) as f32;
-    let s = (target.min(w.max(h).max(1024.0)) / w.max(h)).max(0.01);
+    let s = (if exact && max_side < u32::MAX { target } else { target.min(w.max(h).max(1024.0)) } / w.max(h)).max(0.01);
     let (pw, ph) = ((w * s).ceil() as u32, (h * s).ceil() as u32);
     let mut pix = tiny_skia::Pixmap::new(pw.max(1), ph.max(1)).ok_or_else(|| anyhow!("svg size"))?;
     resvg::render(&tree, tiny_skia::Transform::from_scale(s, s), &mut pix.as_mut());
@@ -571,6 +576,13 @@ pub fn decode_full(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
 /// conversion that worked.
 pub fn decode_whole(path: &Path) -> anyhow::Result<Decoded> {
     decode_full_with_orientation(path, u32::MAX, None, None)
+}
+
+/// An SVG file drawn for the converter at the size asked for (its longest side, up to 4096; a small drawing is drawn at 1024 at
+/// least, as for viewing): an error for a file that is no SVG, never the shell's thumbnail in its place.
+pub fn decode_svg_whole(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {
+    let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
+    svg_sized(&bytes, max_side, true)
 }
 
 pub fn decode_picture(path: &Path, max_side: u32) -> anyhow::Result<Decoded> {

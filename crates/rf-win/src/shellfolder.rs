@@ -8,7 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Storage::EnhancedStorage::{PKEY_DateModified, PKEY_Size};
+use windows::Win32::Foundation::FILETIME;
+use windows::Win32::Storage::EnhancedStorage::{PKEY_DateCreated, PKEY_DateModified, PKEY_Size};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_FLAGS, SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -41,6 +42,7 @@ pub struct ShellChild {
     pub size: Option<u64>,
     /// Unix time in milliseconds.
     pub modified_ms: Option<i64>,
+    pub created_ms: Option<i64>,
 }
 
 /// A resolved shell folder.
@@ -62,6 +64,11 @@ fn display(item: &IShellItem, sigdn: SIGDN) -> Option<String> {
 
 fn attrs(item: &IShellItem, mask: SFGAO_FLAGS) -> SFGAO_FLAGS {
     unsafe { item.GetAttributes(mask).unwrap_or_default() }
+}
+
+fn filetime_ms(ft: FILETIME) -> i64 {
+    let t = (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
+    (t / 10_000) as i64 - 11_644_473_600_000
 }
 
 /// The shell item a parsing name stands for. By the name first; when the shell does not take its own name back, by walking down
@@ -146,14 +153,16 @@ fn child_of(item: &IShellItem) -> Option<ShellChild> {
     let a = attrs(item, SFGAO_FOLDER | SFGAO_FILESYSTEM | SFGAO_STREAM);
     let is_folder = a.contains(SFGAO_FOLDER) && !a.contains(SFGAO_STREAM);
     let fs_path = a.contains(SFGAO_FILESYSTEM).then(|| display(item, SIGDN_FILESYSPATH)).flatten().map(PathBuf::from);
-    let (mut size, mut modified_ms) = (None, None);
+    let (mut size, mut modified_ms, mut created_ms) = (None, None, None);
     if let Ok(i2) = item.cast::<IShellItem2>() {
         if !is_folder {
             size = unsafe { i2.GetUInt64(&PKEY_Size).ok() };
         }
-        modified_ms = unsafe { i2.GetFileTime(&PKEY_DateModified).ok() }.map(crate::datefmt::filetime_ms).filter(|&m| m > 0);
+        modified_ms = unsafe { i2.GetFileTime(&PKEY_DateModified).ok() }.map(filetime_ms).filter(|&m| m > 0);
+        // devices and shell folders that report a creation time fill Date created for sorting and grouping (issue 1084)
+        created_ms = unsafe { i2.GetFileTime(&PKEY_DateCreated).ok() }.map(filetime_ms).filter(|&m| m > 0);
     }
-    Some(ShellChild { name, parsing, is_folder, fs_path, size, modified_ms })
+    Some(ShellChild { name, parsing, is_folder, fs_path, size, modified_ms, created_ms })
 }
 
 fn enumerate(item: &IShellItem, per_batch: usize, cancel: &dyn Fn() -> bool, on_batch: &mut dyn FnMut(Vec<ShellChild>)) -> anyhow::Result<usize> {
@@ -213,7 +222,7 @@ pub fn from_lines(text: &str) -> Vec<ShellChild> {
             let folder = parts.next()? == "1";
             let parsing = parts.next().filter(|p| !p.is_empty())?.to_string();
             let name = parts.next()?.to_string();
-            Some(ShellChild { name, parsing, is_folder: folder, fs_path: None, size: None, modified_ms: None })
+            Some(ShellChild { name, parsing, is_folder: folder, fs_path: None, size: None, modified_ms: None, created_ms: None })
         })
         .collect()
 }
@@ -355,11 +364,26 @@ mod tests {
     #[test]
     fn a_kept_list_reads_back() {
         let kids = vec![
-            ShellChild { name: "NAS".into(), parsing: r"\\NAS".into(), is_folder: true, fs_path: None, size: None, modified_ms: None },
-            ShellChild { name: "Printer".into(), parsing: "::{X}\\uuid:1".into(), is_folder: false, fs_path: None, size: None, modified_ms: None },
+            ShellChild { name: "NAS".into(), parsing: r"\\NAS".into(), is_folder: true, fs_path: None, size: None, modified_ms: None, created_ms: None },
+            ShellChild { name: "Printer".into(), parsing: "::{X}\\uuid:1".into(), is_folder: false, fs_path: None, size: None, modified_ms: None, created_ms: None },
         ];
         assert_eq!(from_lines(&to_lines(&kids)), kids);
         assert!(from_lines("garbage\n\t\t\n").is_empty());
+    }
+
+    #[test]
+    fn shell_items_read_creation_and_modification_times() {
+        assert!(filetime_ms(FILETIME::default()) <= 0, "an unset FILETIME filters out to None");
+        let dir = std::env::temp_dir().join(format!("rf-shellfolder-dates-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("photo.jpg"), b"jpeg").unwrap();
+        let mut got = Vec::new();
+        list(&dir.to_string_lossy(), &|| false, &mut |b| got.extend(b)).expect("temp dir enumerates");
+        let _ = std::fs::remove_dir_all(&dir);
+        let item = got.iter().find(|c| c.name.starts_with("photo")).unwrap_or_else(|| panic!("photo.jpg in {got:?}"));
+        assert!(item.modified_ms.is_some_and(|m| m > 0), "{item:?}");
+        assert!(item.created_ms.is_some_and(|c| c > 0), "{item:?}");
     }
 
     #[test]

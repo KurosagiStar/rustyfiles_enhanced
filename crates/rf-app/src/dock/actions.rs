@@ -103,13 +103,26 @@ fn gate_ms() -> u64 {
 /// forward. The shell call is made on the shell thread (`rf_win::sta`), not on a thread of our own: a worker that calls the shell
 /// becomes an apartment that never pumps, which that module's comment says the shell does not survive. The gate is opened from the
 /// same job when the call returns, so it stays shut for as long as the call is held (an elevation prompt waiting for an answer).
+///
+/// With Settings › Dock › "Open HyperTask" on and the HyperTask add-on installed, HyperTask is started instead (issue 1096), with
+/// rustyfiles' language and theme; a second start brings its window forward, as with Windows' one. If it cannot be started, Windows'
+/// Task Manager is, so the click is never lost.
 pub fn open_task_manager() {
     let go = TASK_MANAGER.lock().map(|mut g| g.begin(gate_ms())).unwrap_or(false);
     if !go {
         return;
     }
-    rf_win::sta::run(|_| {
-        match rf_win::dock::launch::start(&rf_win::dock::taskmgr::launch()) {
+    let addon = if crate::settings::dock_hypertask() { crate::addons::program(HYPERTASK_ADDON) } else { None };
+    let addon = addon.map(|path| addon_launch(path, crate::i18n::active().code(), crate::settings::theme_override()));
+    rf_win::sta::run(move |_| {
+        let started = match addon {
+            Some(launch) => rf_win::dock::launch::start(&launch).or_else(|e| {
+                log::warn!("dock: cannot start HyperTask, starting Windows' Task Manager: {e:#}");
+                rf_win::dock::launch::start(&rf_win::dock::taskmgr::launch())
+            }),
+            None => rf_win::dock::launch::start(&rf_win::dock::taskmgr::launch()),
+        };
+        match started {
             Ok(()) => {}
             // the user said no at the prompt Task Manager's manifest asked for: an answer, not a fault
             Err(e) if rf_win::dock::taskmgr::was_cancelled(&e) => log::debug!("dock: Task Manager was not started: the prompt was declined"),
@@ -119,6 +132,15 @@ pub fn open_task_manager() {
             g.finished(gate_ms());
         }
     });
+}
+
+/// HyperTask's id in `addons.json` (issue 1096).
+const HYPERTASK_ADDON: &str = "hypertask";
+
+/// How HyperTask is started: its program, with the language rustyfiles shows and its light/dark/black choice, so the
+/// add-on's window matches from its first frame. Both are plain codes ("ru-RU", "dark"), never with a space or a quote.
+fn addon_launch(path: std::path::PathBuf, lang: &str, theme: crate::settings::ThemePref) -> Launch {
+    Launch::Exe { path, args: format!("--lang {lang} --theme {}", theme.code()) }
 }
 
 /// A click on an app: start, bring forward or minimise, as `rf_win::dock::model::click_action` decides.
@@ -175,6 +197,13 @@ mod tests {
         let body = src.split("pub fn open_task_manager()").nth(1).and_then(|rest| rest.split("\n}").next()).expect("the function is there");
         assert!(body.contains("rf_win::sta::run("), "the shell call belongs on the shell thread");
         assert!(!body.contains("thread::spawn"), "a worker that calls the shell becomes an apartment that never pumps");
+    }
+
+    #[test]
+    fn hypertask_gets_the_language_and_theme() {
+        let path = std::path::PathBuf::from(r"C:\data\addons\hypertask\0.1.1\hypertask.exe");
+        let launch = addon_launch(path.clone(), "ru-RU", crate::settings::ThemePref::Black);
+        assert_eq!(launch, Launch::Exe { path, args: "--lang ru-RU --theme black".into() });
     }
 
     #[test]

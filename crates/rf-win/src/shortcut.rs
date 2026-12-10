@@ -106,6 +106,23 @@ fn load_link(path: &Path) -> anyhow::Result<(IShellLinkW, IPersistFile)> {
     }
 }
 
+/// The desktop-absolute parsing name of a `.lnk` target's ID list (for shell targets such as `::{2559A1F3-...}` that have no
+/// file-system path), when readable.
+pub(crate) fn target_parsing_name(path: &Path) -> Option<String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING};
+    let (link, _file) = load_link(path).ok()?;
+    unsafe {
+        let pidl = link.GetIDList().ok()?;
+        let name = SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEPARSING);
+        CoTaskMemFree(Some(pidl as *const _));
+        let raw = name.ok()?;
+        let s = raw.to_string().ok();
+        CoTaskMemFree(Some(raw.0 as *const _));
+        s
+    }
+}
+
 /// Reads everything the Shortcut tab shows from a `.lnk` file.
 pub fn details(path: &Path) -> anyhow::Result<Details> {
     let (link, _file) = load_link(path)?;

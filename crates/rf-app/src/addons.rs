@@ -171,13 +171,65 @@ fn agent() -> ureq::Agent {
 }
 
 fn agent_with(body_limit: std::time::Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
+    let mut config = ureq::Agent::config_builder()
         .timeout_connect(Some(std::time::Duration::from_secs(15)))
         .timeout_recv_body(Some(body_limit))
         .http_status_as_error(false)
-        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
-        .build()
-        .into()
+        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build());
+    if let Some(proxy) = proxy() {
+        config = config.proxy(Some(proxy));
+    }
+    config.build().into()
+}
+
+/// The proxy the user's own traffic goes through, if there is one. ureq reads only the environment on its own (issue 1477: with
+/// a global proxy on, the add-on list still ended in "timeout: connect", because that proxy lives in Windows' settings). The
+/// environment still comes first (ALL_PROXY, HTTPS_PROXY, HTTP_PROXY; a SOCKS5 URL passes as it is), as ureq would take it, so
+/// that Windows' system proxy from the registry never overrides it.
+fn proxy() -> Option<ureq::Proxy> {
+    if let Some(from_env) = ureq::Proxy::try_from_env() {
+        return Some(from_env);
+    }
+    #[cfg(windows)]
+    {
+        windows_proxy().and_then(|server| ureq::Proxy::new(&server).ok())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Windows' system proxy as a URL for [`proxy`]: `ProxyEnable` switches it on, `ProxyServer` is either `host:port` for every
+/// protocol or a `;`-separated list of `protocol=host:port`. A proxy entry is reached as plain HTTP (or SOCKS5, for `socks=`),
+/// whatever protocol it serves.
+#[cfg(windows)]
+fn windows_proxy() -> Option<String> {
+    let key = windows_registry::CURRENT_USER.open(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings").ok()?;
+    if key.get_u32("ProxyEnable").ok()? == 0 {
+        return None;
+    }
+    proxy_url(&key.get_string("ProxyServer").ok()?)
+}
+
+/// The proxy address out of a `ProxyServer` value: the first entry that names a usable protocol, or the bare `host:port`
+/// that counts for every protocol.
+fn proxy_url(server: &str) -> Option<String> {
+    for part in server.split(';') {
+        let (protocol, address) = match part.trim().split_once('=') {
+            Some((p, a)) => (p.trim().to_ascii_lowercase(), a.trim()),
+            None => ("http".to_string(), part.trim()),
+        };
+        let scheme = match protocol.as_str() {
+            "http" | "https" => "http",
+            "socks" | "socks5" => "socks5",
+            _ => continue,
+        };
+        if !address.is_empty() {
+            return Some(format!("{scheme}://{address}"));
+        }
+    }
+    None
 }
 
 /// Reads the list (blocking: call it off the UI thread).
@@ -547,6 +599,19 @@ mod tests {
         assert!(download(&url, &to, 100_000, &|_| {}, &|| false).is_err());
         assert_eq!(hits.load(std::sync::atomic::Ordering::Relaxed), 1 + DRY_TRIES);
         let _ = std::fs::remove_file(&to);
+    }
+
+    #[test]
+    fn the_registry_proxy_value_turns_into_a_proxy_url() {
+        // one proxy for every protocol
+        assert_eq!(proxy_url("127.0.0.1:7890").as_deref(), Some("http://127.0.0.1:7890"));
+        // per-protocol entries: the proxy itself is still plain HTTP
+        assert_eq!(proxy_url("http=10.0.0.2:8080;https=10.0.0.2:8080").as_deref(), Some("http://10.0.0.2:8080"));
+        // SOCKS5, as WinINET writes it
+        assert_eq!(proxy_url("socks=10.0.0.3:1080").as_deref(), Some("socks5://10.0.0.3:1080"));
+        // entries of protocols we cannot speak are skipped
+        assert_eq!(proxy_url("ftp=10.0.0.4:21;http=10.0.0.4:8080").as_deref(), Some("http://10.0.0.4:8080"));
+        assert!(proxy_url(";=;").is_none());
     }
 
     #[test]

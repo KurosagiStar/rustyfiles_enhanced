@@ -93,6 +93,11 @@ impl<T: Clone + PartialEq + Send + 'static> Hub<T> {
         self.0.inner.lock().latest.clone()
     }
 
+    /// Drops the cached reading when no OS listener stays active, so a later subscriber never gets a stale snapshot.
+    pub(crate) fn clear(&self) {
+        self.0.inner.lock().latest = None;
+    }
+
     /// Follows the hub: `callback` is called with the latest value at once (when there is one) and at every change after it, from
     /// the source's thread. Dropping the returned guard ends it.
     pub fn subscribe(&self, callback: impl Fn(&T) + Send + Sync + 'static) -> Subscription {

@@ -80,6 +80,11 @@ fn covers() -> std::sync::MutexGuard<'static, Vec<Cover>> {
     COVERS.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Whether this process has cover windows up (our desktop over Explorer's, or as the shell's own).
+pub fn has_covers() -> bool {
+    !covers().is_empty()
+}
+
 /// Whether `hwnd` is a cover window of this process (the dock's full-screen test asks: ours are never a full-screen application).
 pub fn is_cover(hwnd: isize) -> bool {
     covers().iter().any(|c| c.hwnd == hwnd)
@@ -146,14 +151,29 @@ fn is_topmost(h: HWND) -> bool {
     unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
 }
 
+/// The desktop window our cover windows sit directly above: our opt-in shell-mode wallpaper host
+/// (`wallhost::anchor_hwnd()`, which runs only when no desktop shell owns `Progman`), or Explorer's
+/// desktop (`GetShellWindow()`, or the `WorkerW` carrying its `SHELLDLL_DefView` when Explorer split
+/// it for a live wallpaper on Windows 10 / 11 <= 23H2). Read-only.
+fn desktop_anchor() -> Option<isize> {
+    if let Some(host) = super::wallhost::anchor_hwnd() {
+        return Some(host);
+    }
+    let shell = unsafe { GetShellWindow() };
+    if !shell.0.is_null() {
+        return Some(super::wallhost::explorer_desktop_anchor(shell.0 as isize));
+    }
+    None
+}
+
 /// The shell's desktop window and the window directly above it. Read-only.
 pub fn desktop_view() -> Desktop {
-    let shell = unsafe { GetShellWindow() };
-    if shell.0.is_null() {
+    let Some(shell) = desktop_anchor() else {
         return Desktop { window: None, above: None };
-    }
-    let above = unsafe { GetWindow(shell, GW_HWNDPREV) }.ok().filter(|h| !h.0.is_null()).map(|h| Neighbour { hwnd: h.0 as isize, topmost: is_topmost(h) });
-    Desktop { window: Some(shell.0 as isize), above }
+    };
+    let h = hwnd_of(shell);
+    let above = unsafe { GetWindow(h, GW_HWNDPREV) }.ok().filter(|h| !h.0.is_null()).map(|h| Neighbour { hwnd: h.0 as isize, topmost: is_topmost(h) });
+    Desktop { window: Some(shell), above }
 }
 
 unsafe extern "system" fn cover_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -392,8 +412,7 @@ pub fn reinsert_if_needed() -> bool {
         }
         return false;
     }
-    let desktop = unsafe { GetShellWindow() };
-    let d = (!desktop.0.is_null()).then_some(desktop.0 as isize);
+    let d = desktop_anchor();
     // (a corner patch stands directly above its own cover window, so between two covers: it is not "something that came between")
     let order: Vec<isize> = visible_order().into_iter().filter(|h| !super::cornerpatch::is_patch(*h)).collect();
     if zorder::is_in_place(&order, &mine, d) {
@@ -405,10 +424,23 @@ pub fn reinsert_if_needed() -> bool {
 
 /// Asks every cover window to go to the top; the procedure puts it where it belongs (or, while Show Desktop is on, at the top).
 pub fn reinsert_all() {
-    for h in all() {
+    let raised = RAISED.load(Ordering::Relaxed);
+    if !raised {
+        // Lower our shell-mode wallpaper host first so covers re-anchor directly above it at HWND_BOTTOM.
+        super::wallhost::sync_zorder(false, None);
+    }
+    let mine = all();
+    for &h in &mine {
         unsafe {
             let _ = SetWindowPos(hwnd_of(h), Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         }
+    }
+    if raised && !mine.is_empty() {
+        // During Show Desktop keep the shell-mode wallpaper host directly behind the lowest cover window
+        // so live wallpapers stay visible under the icons above any non-minimizable app window.
+        let order = visible_order();
+        let lowest = order.iter().rev().copied().find(|h| mine.contains(h)).or_else(|| mine.first().copied());
+        super::wallhost::sync_zorder(true, lowest);
     }
 }
 

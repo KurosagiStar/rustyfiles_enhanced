@@ -31,6 +31,8 @@ pub enum Combo {
     Explorer,
     /// Win+D: show the desktop.
     Desktop,
+    /// Win+R: Windows' Run dialog (issue 1075).
+    Run,
     /// Win+Shift+S: the screen snip.
     Snip,
     /// Win+. and Win+V: the Windows input panel's emoji and clipboard views (issue 1097).
@@ -41,6 +43,7 @@ pub enum Combo {
 
 pub const VK_E: u32 = 0x45;
 pub const VK_D: u32 = 0x44;
+pub const VK_R: u32 = 0x52;
 pub const VK_S: u32 = 0x53;
 pub const VK_V: u32 = 0x56;
 pub const VK_OEM_PERIOD: u32 = 0xBE;
@@ -59,6 +62,7 @@ const fn combo_of(vk: u32, input_panels: bool) -> Option<Combo> {
     match vk {
         VK_E => Some(Combo::Explorer),
         VK_D => Some(Combo::Desktop),
+        VK_R => Some(Combo::Run),
         VK_OEM_PERIOD if input_panels => Some(Combo::InputPanel(View::Emoji)),
         VK_V if input_panels => Some(Combo::InputPanel(View::Clipboard)),
         0x31..=0x39 => Some(Combo::App((vk - 0x31) as u8)),
@@ -558,5 +562,20 @@ mod tests {
         m.feed_ex(VK_LWIN, true, false, false, false, false);
         m.feed_ex(VK_LSHIFT, true, false, false, false, false);
         assert_eq!(m.feed_ex(KEY_S, true, true, true, true, false), WinOutcome::Nothing);
+    }
+
+    #[test]
+    fn win_and_r_is_a_chord_of_ours_and_the_release_is_no_tap() {
+        let mut m = WinMachine::new();
+        let r = run(&mut m, &[(VK_LWIN, true), (VK_R, true), (VK_R, true), (VK_R, false), (VK_LWIN, false)]);
+        assert_eq!(r, vec![WinOutcome::Nothing, WinOutcome::Combo(Combo::Run), WinOutcome::Nothing, WinOutcome::Nothing, WinOutcome::Nothing]);
+        let mut m = WinMachine::new();
+        let r = run(&mut m, &[(VK_RWIN, true), (VK_R, true), (VK_R, false), (VK_RWIN, false)]);
+        assert_eq!(r[1], WinOutcome::Combo(Combo::Run));
+        assert_eq!(r[3], WinOutcome::Nothing);
+        // Win+Shift+R stays Windows' business
+        let mut m = WinMachine::new();
+        let r = feed_snip(&mut m, &[(VK_LWIN, true), (VK_LSHIFT, true), (VK_R, true)]);
+        assert_eq!(r[2], WinOutcome::Nothing);
     }
 }

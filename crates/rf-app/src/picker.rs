@@ -427,7 +427,7 @@ fn open_window(pipe: File, req: Request, cx: &mut App) {
         let pipe = pipe.borrow_mut().take();
         let uia_title = title.clone();
         cx.new(|cx| {
-            let mut ws = Workspace::new(Some(start), None, window, cx);
+            let mut ws = Workspace::new(crate::workspace::WindowStart::At(start), None, window, cx);
             for p in others {
                 ws.add_quiet_tab(Location::Path(p), window, cx);
             }

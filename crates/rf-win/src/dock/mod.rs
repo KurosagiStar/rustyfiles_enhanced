@@ -12,6 +12,7 @@
 //! | `hover` | the dock's slots and the icon hit test along it (the grow itself is `magnify`) | all of it |
 //! | `clock` | the right island's two lines for a time and the user's locale patterns | formatting |
 //! | `corners` | the screen's bottom corners as click targets (Start, Show desktop): when they are wanted, where they lie, their windows | the rules |
+//! | `gaps` | the room between the islands, and between them and the screen's edge, as a right-click target for the Dock's menu (a setting, off by default): where the gaps lie, their windows, when they let a drag through | the rectangles, what a held button does |
 //! | `calendar` | the clock panel's month grid (six rows, the user's first day of the week), the Turkish and English names, how the keys move through it | all of it |
 //! | `model` | pinned + running apps merged in the taskbar's order, the places, the click decision | all of it |
 //! | `pins` | the taskbar's pinned apps, read-only (pin folder + `Taskband\Favorites` order); which pins are alive, moved to a newer install, or dead | the order, the fate rules |
@@ -85,6 +86,7 @@ pub mod covered;
 pub mod dragkeys;
 pub mod empty_spot;
 pub mod fullscreen;
+pub mod gaps;
 pub mod grow;
 pub mod grow_panels;
 pub mod hit;
@@ -137,14 +139,49 @@ pub use model::{ClickAction, DockApp, DockItem, IconSource, Launch, PinnedApp, P
 pub use system::{DockSystem, MonitorInfo, SystemEvent, primary_monitor};
 
 /// The window in front for the click decision: its root owner (a dialog of an app counts as that app being in front), 0 when none.
+///
+/// A window another program has embedded into itself (`SetParent`, as WeChat does with an article view) answers `GA_ROOTOWNER` with
+/// itself - its `GetParent` is null although it is in another's parent chain - while `GA_ROOT` follows that chain to the host. The host
+/// is the app that is in front: without this the dock lit no app for a moment when WeChat embedded a page and the page took the focus
+/// (issue: the front indicator went out and came back; Windows' taskbar does not blink there).
 pub fn foreground_root() -> isize {
-    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOTOWNER, GetAncestor, GetForegroundWindow};
+    root_in_front(unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }).0 as isize
+}
+
+/// [`foreground_root`] as a function of the window in front, with its root owner and root read: [`choose_root`] decides.
+fn root_in_front(fg: windows::Win32::Foundation::HWND) -> windows::Win32::Foundation::HWND {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GA_ROOTOWNER, GetAncestor};
     unsafe {
-        let fg = GetForegroundWindow();
         if fg.0.is_null() {
-            return 0;
+            return fg;
         }
-        let root = GetAncestor(fg, GA_ROOTOWNER);
-        (if root.0.is_null() { fg } else { root }).0 as isize
+        choose_root(fg, GetAncestor(fg, GA_ROOTOWNER), GetAncestor(fg, GA_ROOT))
+    }
+}
+
+/// The window that stands for the one in front, from its root owner and its root. Pure.
+fn choose_root(fg: windows::Win32::Foundation::HWND, owner: windows::Win32::Foundation::HWND, root: windows::Win32::Foundation::HWND) -> windows::Win32::Foundation::HWND {
+    let owner = if owner.0.is_null() { fg } else { owner };
+    let root = if root.0.is_null() { fg } else { root };
+    // (an owned dialog's root owner is its app and its root itself: keep the owner; only an ownerless window that is in a parent chain
+    // answers itself as root owner and another window as root)
+    if owner == fg && root != fg { root } else { owner }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choose_root;
+    use windows::Win32::Foundation::HWND;
+
+    fn h(n: isize) -> HWND {
+        HWND(n as *mut _)
+    }
+
+    #[test]
+    fn the_window_in_front_is_its_root_owner_or_the_window_it_is_embedded_in() {
+        assert_eq!(choose_root(h(1), h(1), h(1)), h(1), "a plain window stands for itself");
+        assert_eq!(choose_root(h(2), h(1), h(2)), h(1), "a dialog stands for the app that owns it");
+        assert_eq!(choose_root(h(2), h(2), h(1)), h(1), "an embedded view stands for the window that hosts it");
+        assert_eq!(choose_root(h(0), h(0), h(0)), h(0), "nothing in front");
     }
 }

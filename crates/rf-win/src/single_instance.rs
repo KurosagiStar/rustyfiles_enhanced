@@ -127,6 +127,32 @@ pub fn is_announced(what: &str) -> bool {
     }
 }
 
+/// The instance of `app` runs with higher rights than this process (it was started as administrator, this one was not): its mutex
+/// is there but this process may not open it, and its pipe refuses this process as well. Such a launch used to run as a second first
+/// instance and leave its main process and DirectLook behind (issue 1732).
+pub fn runs_elevated_elsewhere(app: &str) -> bool {
+    let (mutex_name, _) = names_for(app);
+    let w = wide(&mutex_name);
+    unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(w.as_ptr())) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                false
+            }
+            Err(e) => e.code() == windows::Win32::Foundation::ERROR_ACCESS_DENIED.to_hresult(),
+        }
+    }
+}
+
+/// A plain Windows message box with an OK button: for the few words said before any window of the app exists.
+pub fn notice(title: &str, text: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION, MB_OK, MessageBoxW};
+    let (t, x) = (wide(title), wide(text));
+    unsafe {
+        let _ = MessageBoxW(None, PCWSTR(x.as_ptr()), PCWSTR(t.as_ptr()), MB_OK | MB_ICONINFORMATION);
+    }
+}
+
 /// Blocks until the announcement of `what` is taken back or its owner is gone. `false` at once when nothing is announced.
 pub fn wait_until_gone(what: &str) -> bool {
     let w = presence_name(what);

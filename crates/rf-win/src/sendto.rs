@@ -119,6 +119,27 @@ pub fn drop_on(owner: HWND, target: &Path, items: &[PathBuf]) -> anyhow::Result<
     Ok(())
 }
 
+/// Drops `data` on the folder `dir` with the effect `effect`, as a drag let go over it in File Explorer: the folder's own drop handler
+/// does what Explorer would (the Recycle Bin's items are restored into it under their own names, `recycle::drop_into`). Call on the
+/// shell STA thread with its owner window.
+pub(crate) fn drop_data(owner: HWND, dir: &Path, data: &windows::Win32::System::Com::IDataObject, effect: windows::Win32::System::Ole::DROPEFFECT) -> anyhow::Result<()> {
+    let drop = drop_target(owner, dir)?;
+    let pt = POINTL::default();
+    let mut e = effect;
+    unsafe { drop.DragEnter(data, MK_LBUTTON, pt, &mut e)? };
+    let mut e = effect;
+    unsafe { drop.DragOver(MK_LBUTTON, pt, &mut e)? };
+    if e == DROPEFFECT_NONE {
+        unsafe {
+            let _ = drop.DragLeave();
+        }
+        anyhow::bail!("{} takes none of these items", dir.display());
+    }
+    let mut e = effect;
+    unsafe { drop.Drop(data, MODIFIERKEYS_FLAGS(0), pt, &mut e)? };
+    Ok(())
+}
+
 /// The item's drop handler, bound through its real parent in the shell namespace (a drive root's parent is "This PC").
 fn drop_target(owner: HWND, path: &Path) -> anyhow::Result<IDropTarget> {
     let abs = crate::dnd::parse(path)?;

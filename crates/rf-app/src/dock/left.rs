@@ -185,6 +185,7 @@ impl LeftIsland {
                 tray: false,
                 anchor_x: x as f32,
                 glass: self.glass.clone(),
+                ime: None,
             },
             cx,
         );
@@ -202,7 +203,7 @@ impl LeftIsland {
             self.open_glass_menu(cx);
             return;
         }
-        let k = super::host::size_on(self.mon, cx);
+        let k = super::host::side_size_on(self.mon, cx);
         let [ml, mt, ..] = super::host::insets_on(self.mon, Kind::Left, cx).margins;
         let point = ((f32::from(at.x) - ml) / k, (f32::from(at.y) - mt) / k);
         let vertical = super::host::vertical(cx);
@@ -419,8 +420,8 @@ impl Render for LeftIsland {
         if grown.is_some_and(|g| g.moving) {
             window.request_animation_frame();
         }
-        // every length below is a dock unit (the default size's logical px) times the dock's size factor
-        let k = super::host::size_on(self.mon, cx);
+        // every length below is a dock unit (the default size's logical px) times the side islands' size factor
+        let k = super::host::side_size_on(self.mon, cx);
         let me = cx.entity();
         let mon = self.mon;
         let vertical = super::host::vertical(cx);

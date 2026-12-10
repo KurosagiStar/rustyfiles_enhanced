@@ -1,7 +1,7 @@
 //! What the dock looks like: the system's light / dark theme and accent colour (the dock follows the system like the Windows taskbar
 //! does, not the app's own theme setting) and the colours that go with each.
 
-use gpui_kit::{App, Global, Hsla, rgb};
+use gpui_kit::{Global, Hsla, rgb};
 
 /// A colour and how opaque it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,11 +128,6 @@ impl Env {
     pub fn unit(&self) -> f32 {
         rf_win::dock::size::unit(self.scale, self.size)
     }
-}
-
-/// The dock's size factor now (1.0 before the dock has published its environment).
-pub fn dock_size(cx: &App) -> f32 {
-    cx.try_global::<Env>().map_or(1.0, |e| e.size)
 }
 
 static PLAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

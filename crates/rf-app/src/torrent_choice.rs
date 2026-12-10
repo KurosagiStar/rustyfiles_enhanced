@@ -196,6 +196,7 @@ pub fn open(name: String, files: Vec<(String, u64)>, suggested: Vec<usize>, repl
     if is_open(window, cx) {
         close(window, cx);
     }
+    crate::hover_tip::dismiss(cx);
     let restore = window.focused(cx);
     let view = cx.new(|cx| ChoiceView { tree: Tree::new(&files, &suggested), name: name.into(), reply: Some(reply), error: None, scroll: UniformListScrollHandle::new(), focus: cx.focus_handle() });
     let focus = view.read(cx).focus.clone();

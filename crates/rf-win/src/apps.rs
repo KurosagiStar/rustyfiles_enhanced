@@ -77,12 +77,28 @@ pub fn list() -> anyhow::Result<Vec<App>> {
     Ok(apps)
 }
 
+/// The AppsFolder id Windows gives its Start-menu "Run" entry, in every display language (issue 1075).
+const RUN_DIALOG_APP_ID: &str = "Microsoft.Windows.Shell.RunDialog";
+
+/// Whether an AppsFolder id names Windows' own "Run" entry.
+pub(crate) fn is_run_dialog_app(id: &str) -> bool {
+    id.trim().eq_ignore_ascii_case(RUN_DIALOG_APP_ID)
+}
+
 /// Starts `app`: through the shell's own "open" of its All-apps entry, and when the shell refuses, by ourselves.
 ///
 /// With no Explorer running the shell answers that "open" with "class not registered" (0x80040154; seen while it
 /// ran on our dock alone: every entry of Start said it could not be started). The entry still tells what is behind it, so then the
 /// program or shortcut is started as a file, and a packaged app through its activation.
 pub fn launch(app: &App) -> anyhow::Result<()> {
+    // Issue 1075: Windows' "Run" entry hands off to Explorer's taskbar and silently does nothing when Explorer is not the shell;
+    // open RunFileDlg directly so searching for "Run" in Start or Quick Search works too.
+    if !crate::shell_switch::explorer_is_shell() && is_run_dialog_app(&app.id) {
+        if crate::shell::open_run_dialog() {
+            return Ok(());
+        }
+        anyhow::bail!("Windows' Run dialog could not be opened");
+    }
     let first = match crate::shellfolder::open(&app.parsing()) {
         Ok(()) => return Ok(()),
         Err(e) => e,
@@ -170,6 +186,14 @@ mod tests {
         assert_eq!(direct_way("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", Some(PathBuf::new()), None, None), Direct::Packaged("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into()));
         // neither: nothing is guessed
         assert_eq!(direct_way("Some.Classic.Id", None, None, None), Direct::Nothing);
+    }
+
+    #[test]
+    fn the_run_dialog_appsfolder_entry_is_recognised() {
+        assert!(is_run_dialog_app("Microsoft.Windows.Shell.RunDialog"));
+        assert!(is_run_dialog_app("  microsoft.windows.shell.rundialog "));
+        assert!(!is_run_dialog_app("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
+        assert!(!is_run_dialog_app(""));
     }
 
     #[test]
