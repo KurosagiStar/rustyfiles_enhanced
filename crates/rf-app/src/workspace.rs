@@ -5251,7 +5251,7 @@ impl Workspace {
         p: &Palette,
         cx: &mut Context<Self>,
         theme_names: &'static [&'static str],
-    ) -> impl IntoElement + use<> {
+    ) -> Stateful<Div> {
         self.sidebar_item_with_shell_icon(id, icon, icon_color, label, target, active, pin_indicator, extra, p, cx, theme_names, None)
     }
 
@@ -5272,7 +5272,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         theme_names: &'static [&'static str],
         shell_icon: Option<&'static str>,
-    ) -> impl IntoElement + use<> {
+    ) -> Stateful<Div> {
         let target2 = target.clone();
         let target3 = target.clone();
         let spring_to = target.clone();
@@ -5419,7 +5419,7 @@ impl Workspace {
             .flex_shrink_0()
             .min_h(px(row_h))
             .when(windows_theme, |d| d.pl(if rail { px(8.) } else { px(24.) }).pr(if pin_at_edge { px(pin_gap) } else { px(8.) }))
-            .when(!windows_theme, |d| d.px_2())
+            .when(!windows_theme, |d| d.px_2().when(!rail, |d| d.pl(px(20.))))
             .when(!compact && !medium, |d| d.py_1())
             .when(medium, |d| d.py(px(2.)))
             .gap(if windows_theme { px(4.) } else { px(8.) })
@@ -5725,9 +5725,9 @@ impl Workspace {
             .track_scroll(&sidebar_scroll)
             // (the rail keeps no room for the scrollbar: on a strip 56 px wide those 20 px and the 8 on the right put the icons, the
             // drives' letters and the dividers off its middle, as in the Open / Save dialog, which starts on the rail)
-            .when(explorer_look && !rail, |d| d.pl(px(18.)).pr_2().py_2().scrollbar_width(px(SIDEBAR_BAR_ROOM)))
+            .when(explorer_look && !rail, |d| d.pl(px(2.)).pr_2().py_2().scrollbar_width(px(SIDEBAR_BAR_ROOM)))
             .when(explorer_look && rail, |d| d.px(px(2.)).py_2())
-            .when(!explorer_look, |d| d.pl(px(18.)).pr_2().py_1())
+            .when(!explorer_look, |d| d.px_2().py_1())
             .on_drag_move::<ExternalPaths>(cx.listener(|this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
                 if !this.sidebar_ext_drag {
                     this.sidebar_ext_drag = true;
@@ -5819,12 +5819,12 @@ impl Workspace {
             let title = labels[i].clone();
             let drag = PinDrag { ix: i, path: f.path.clone(), title: title.clone().into() };
             let target_path = f.path.clone();
-            let item = self.sidebar_item(("sb-pin", i).into(), f.icon, p.accent, title, loc, active, true, None, p, cx, crate::icon_theme::FOLDER_NAMES);
+            let item = self.sidebar_item(("sb-pin", i).into(), f.icon, p.accent, title, loc, active, true, None, p, cx, crate::icon_theme::FOLDER_NAMES)
+                .when(!rail, |d| d.pl(px(36.)));
             // drag a pin onto another to reorder
             head = head.child(
                 div()
                     .id(("sb-pin-wrap", i))
-                    .when(!rail, |d| d.pl(px(18.)))
                     .when(explorer_look, |d| d.flex_shrink_0())
                     .on_drag(drag, |d: &PinDrag, _, _, cx| cx.new(|_| d.clone()))
                     .drag_over::<PinDrag>(move |s, d: &PinDrag, _, _| {
@@ -5967,7 +5967,7 @@ impl Workspace {
                 let chev = div()
                     .id("sb-this-pc-fold")
                     .absolute()
-                    .left(px(-16.))
+                    .left(px(2.))
                     .size(px(16.))
                     .flex()
                     .items_center()
@@ -5979,7 +5979,7 @@ impl Workspace {
                     .on_click(cx.listener(|_, _, _, cx| {
                         crate::settings::update(cx, |s| s.toggle_sidebar_section("drives"));
                     }));
-                col = col.child(h_flex().w_full().relative().items_center().child(chev).child(div().flex_1().min_w_0().child(row)));
+                col = col.child(h_flex().w_full().relative().items_center().child(div().w_full().child(row)).child(chev));
             } else {
                 col = col.child(row);
             }
@@ -6033,7 +6033,7 @@ impl Workspace {
             if is_net(&d) {
                 net_drive_rows.push(row.into_any_element());
             } else if shown("this_pc") && !rail {
-                col = col.child(div().w_full().pl(px(18.)).child(row));
+                col = col.child(row.pl(px(36.)));
             } else {
                 col = col.child(row);
             }
