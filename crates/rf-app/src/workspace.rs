@@ -4616,8 +4616,8 @@ impl Workspace {
         let preview_open = self.preview_open && !self.preview_no_room;
         let windows_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
         let command_width = if windows_theme && self.viewport_w >= 1200. { px(46.) } else { px(36.) };
-        let sort_label = (self.viewport_w >= 960.).then(|| crate::i18n::t("Sırala"));
-        let view_label = (self.viewport_w >= 960.).then(|| crate::i18n::t("Görünüm"));
+        let sort_label = (self.viewport_w >= 960.).then(|| crate::i18n::tx("Sırala", "Sort"));
+        let view_label = (self.viewport_w >= 960.).then(|| crate::i18n::tx("Görünüm", "View"));
         let filter_on = self.filter_bar;
         let paste_ok = (in_folder || in_shell) && rf_win::clipboard::can_paste();
         // (Settings > Appearance > Toolbar buttons: the pictures' size, issue 248)
