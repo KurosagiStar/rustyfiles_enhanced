@@ -2233,6 +2233,9 @@ impl FolderView {
     fn load(&mut self, cx: &mut Context<Self>) {
         // (another listing: a click made before it is not the first click of a double click in it)
         self.load_serial += 1;
+        // an item's tip is about an item of the folder that goes: it went only when the pointer moved, so after the mouse's Back
+        // button it stayed on the screen over the other folder (Discord, 2026-12-10)
+        crate::hover_tip::dismiss(cx);
         // every folder landed on (navigating, Back/Forward, a refresh) is remembered for the palette's folder search
         crate::folder_history::record(self.location());
         self.apply_folder_layout(cx);
@@ -5125,6 +5128,16 @@ impl FolderView {
             .map(|s| div().w_full().text_xs().line_height(px(TILE_NAME_LINE)).text_center().text_color(p.text_tertiary).whitespace_nowrap().child(s));
         let name_text = crate::rtl::display_text(&self.row_label(e, ext_display, renamed.as_ref()));
         let renaming_here = self.renaming.as_ref().is_some_and(|(i, _)| *i == ei);
+        // the mark of a compared split tab (Shift+F2) in the cell's own space, beside the name: in a corner it covered the name or
+        // the picture (issue 1889). Only a Photos picture, which fills its whole cell, keeps it in the corner (see `finish_cell`).
+        let mark = g.compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi));
+        let beside_name = |label: AnyElement, mark: Option<Stateful<Div>>| -> AnyElement {
+            match mark {
+                // (the name's own width, so that the mark and the name are centred together under the picture)
+                Some(m) => h_flex().w_full().justify_center().items_start().child(m.mt(px(1.))).child(div().flex_shrink_1().min_w_0().child(label)).into_any_element(),
+                None => label,
+            }
+        };
         // Settings › "Show checkboxes when selecting items" in every layout, not only Details (issues 650, 667)
         let show_checkboxes = cx.global::<crate::settings::Settings>().show_checkboxes;
         // (in the List the checkbox sits in the row ahead of the icon, as in Details: dropping it while renaming moved
@@ -5177,7 +5190,7 @@ impl FolderView {
             match style {
             // (compact: the 4 px around the picture, the gap under it and half the cell's padding go, see COMPACT_TILE_SAVE)
             GridStyle::Tiles if crate::settings::compact_items() => {
-                v_flex().px_1().py(px(2.)).items_center().child(div().size(visual_px).relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg)))).child(label).children(size_line)
+                v_flex().px_1().py(px(2.)).items_center().child(div().size(visual_px).relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg)))).child(beside_name(label, mark)).children(size_line)
             }
             // (Photos has no tile of this kind: its pictures are `photo_cell`s, what is not a picture is drawn as Tiles)
             GridStyle::Tiles | GridStyle::Photos => v_flex()
@@ -5185,7 +5198,7 @@ impl FolderView {
                 .gap_1()
                 .items_center()
                 .child(div().size(visual_px + px(4.)).relative().flex().items_center().justify_center().child(visual).when_some(tag_dot, |d, c| d.child(crate::tags::corner_dot(c, p.card_bg))))
-                .child(label)
+                .child(beside_name(label, mark))
                 .children(size_line),
             GridStyle::Cards => h_flex()
                 .px_2()
@@ -5200,7 +5213,8 @@ impl FolderView {
                         // (with Explorer's measures the name is in the list's 12 px and not heavier, as Explorer's Content and Tiles views write it)
                         .child(div().map(|d| if crate::settings::explorer_metrics() { d.text_size(px(12.)) } else { d.text_sm().font_weight(FontWeight::MEDIUM) }).line_height(px(CARD_NAME_LINE)).whitespace_nowrap().overflow_hidden().text_ellipsis().when(dim, |d| d.opacity(0.6)).on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true)).child(name_text.clone()))
                         .children(facts.unwrap_or_default().into_iter().map(|t| div().text_xs().line_height(px(CARD_FACT_LINE)).text_color(p.text_secondary).whitespace_nowrap().overflow_hidden().text_ellipsis().child(t))),
-                ),
+                )
+                .children(mark),
             GridStyle::List => h_flex()
                 .px_2()
                 .gap_2()
@@ -5221,11 +5235,12 @@ impl FolderView {
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, _, _| this.name_hit = true))
                         .child(div().min_w_0().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(stem)))
                         .when(!ext.is_empty(), |d| d.child(div().flex_shrink_0().child(ext.to_string())))
-                }),
+                })
+                .children(mark),
         }
         };
         let a11y = (name_text.to_string(), a11y_item_description(e, card_dir_size.as_deref()));
-        Some(self.finish_cell(base, vi, ei, part, g, corner_check, renaming_here, a11y, cx))
+        Some(self.finish_cell(base, vi, ei, part, g, corner_check, false, renaming_here, a11y, cx))
     }
 
     /// One picture of the Photos layout: its thumbnail over the whole cell (`g.tile_w` by `g.row_h - 4`, which the layout made the
@@ -5302,18 +5317,19 @@ impl FolderView {
             let ext = ExtDisplay::from_settings(cx.global::<crate::settings::Settings>());
             (crate::rtl::display_text(&self.row_label(e, ext, self.renamed.as_ref())), a11y_item_description(e, None))
         };
-        self.finish_cell(base, vi, ei, part, g, corner_check, renaming_here, a11y, cx).flex_shrink_0()
+        self.finish_cell(base, vi, ei, part, g, corner_check, true, renaming_here, a11y, cx).flex_shrink_0()
     }
 
     /// What every tile of the grid shares once its inside is made (`base`): its box, selection look, mouse and drag handling.
     #[allow(clippy::too_many_arguments)]
-    fn finish_cell(&self, base: Div, vi: usize, ei: u32, part: Option<usize>, g: &GridCellCtx, corner_check: Option<Stateful<Div>>, renaming_here: bool, a11y: (String, String), cx: &mut Context<Self>) -> Stateful<Div> {
+    fn finish_cell(&self, base: Div, vi: usize, ei: u32, part: Option<usize>, g: &GridCellCtx, corner_check: Option<Stateful<Div>>, mark_in_corner: bool, renaming_here: bool, a11y: (String, String), cx: &mut Context<Self>) -> Stateful<Div> {
         let GridCellCtx { hover_select, p, tile_w, row_h, hover, .. } = *g;
         let e = &self.entries[ei as usize];
         let selected = self.selected.contains(&ei);
         let is_cursor = self.cursor == Some(vi);
-        // the mark of a compared split tab (Shift+F2): in the top right corner, as the checkbox is in the top left one
-        let compare_mark = g.compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi));
+        // the mark of a compared split tab (Shift+F2) on a Photos picture: in the top right corner, as the checkbox is in the top left
+        // one (the picture is the whole cell; the other tiles have it beside the name)
+        let compare_mark = mark_in_corner.then(|| g.compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi))).flatten();
         let cell = base
             .id(("cell", vi))
             // the same reading as a Details row (see `render_rows`): the name, then what the file is, its size and date

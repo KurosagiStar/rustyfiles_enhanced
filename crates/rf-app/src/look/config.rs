@@ -106,7 +106,8 @@ impl LookSettings {
             s.look_topmost = false;
             s.look_topmost_settled = true;
             if p.exists() {
-                s.save_to(&p);
+                // (a settings file that cannot be written is logged by `save_to`; the settings in memory are right either way)
+                let _ = s.save_to(&p);
             }
         }
         s
@@ -197,7 +198,7 @@ mod tests {
         let mut s = LookSettings::default();
         s.look_topmost = false;
         s.look_volume = 0.5;
-        s.save_to(&p);
+        s.save_to(&p).unwrap();
         assert_eq!(LookSettings::load_from(&p), s);
         // eski/eksik/bilinmeyen alanlar: varsayılanla doldurulur, dosya bozuk sayılmaz
         std::fs::write(&p, "look_topmost = false\nbilinmeyen = 3\n").unwrap();

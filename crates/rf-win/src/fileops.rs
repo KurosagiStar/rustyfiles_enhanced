@@ -257,7 +257,10 @@ pub fn rename(path: &Path, new_name: &str) -> anyhow::Result<bool> {
 }
 
 fn rename_op(path: &Path, new_name: &str, extra: u32, tracker: Arc<Tracker>, life: Arc<Life>) -> anyhow::Result<bool> {
-    let op = new_op(FOF_ALLOWUNDO.0 as u32 | FOFX_ADDUNDORECORD.0 | extra)?;
+    // No progress window (FOF_SILENT; the error and administrator windows of the second pass still come): for a rename the engine
+    // opened one owned by our window, which took the foreground for a moment, so the window lost the keyboard and the next item's
+    // rename box after Tab closed, and the second Enter of "rename, then open" went nowhere (issue 1123).
+    let op = new_op(FOF_ALLOWUNDO.0 as u32 | FOFX_ADDUNDORECORD.0 | FOF_SILENT.0 as u32 | extra)?;
     let w = wide(new_name);
     unsafe { op.RenameItem(&item(path)?, PCWSTR(w.as_ptr()), None)? };
     perform_tracked(&op, tracker, life)
@@ -869,5 +872,71 @@ mod tests {
         }
         watcher.join().unwrap();
         let _ = std::fs::remove_file(&src);
+    }
+
+    /// Issue 1123: a rename opens no window of the shell's engine. Its progress window ("OperationStatusWindow") came up for every
+    /// rename, owned by our window, and took the foreground: rustyfiles lost the keyboard for a moment, which closed the next item's
+    /// rename box after Tab and dropped the second Enter of "rename, then open". Watches the windows this process makes and the
+    /// foreground while a folder is renamed with a window of our own as the owner.
+    #[test]
+    #[ignore = "uses the real shell engine"]
+    fn rename_opens_no_progress_window() {
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::core::w;
+        static ENABLES: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+        unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            if m == WM_ENABLE {
+                ENABLES.lock().unwrap().push(w.0);
+            }
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+        let d = std::env::temp_dir().join(format!("rf-1123-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("aaa")).unwrap();
+        unsafe {
+            let hinst = GetModuleHandleW(None).unwrap();
+            let class = w!("rf.test.owner1123");
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: hinst.into(), lpszClassName: class, ..Default::default() });
+            let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!(""), WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, None, None, Some(hinst.into()), None).unwrap();
+            set_dialog_owner(hwnd.0 as isize);
+            // every window this process creates or shows while the engine renames, and any change of the foreground window
+            static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+            unsafe extern "system" fn ev(_: windows::Win32::UI::Accessibility::HWINEVENTHOOK, e: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
+                if obj != 0 || h.0.is_null() {
+                    return;
+                }
+                let mut buf = [0u16; 128];
+                let n = unsafe { GetClassNameW(h, &mut buf) };
+                SEEN.lock().unwrap().push(format!("{e:#x} {}", String::from_utf16_lossy(&buf[..n as usize])));
+            }
+            use windows::Win32::UI::Accessibility::SetWinEventHook;
+            let pid = std::process::id();
+            let h1 = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE, None, Some(ev), pid, 0, WINEVENT_OUTOFCONTEXT);
+            let h2 = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(ev), 0, 0, WINEVENT_OUTOFCONTEXT);
+            let p = d.join("aaa");
+            let job = std::thread::spawn(move || rename(&p, "aaa2").map_err(|e| e.to_string()));
+            let mut msg = MSG::default();
+            while !job.is_finished() {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let r = job.join().unwrap();
+            let _ = windows::Win32::UI::Accessibility::UnhookWinEvent(h1);
+            let _ = windows::Win32::UI::Accessibility::UnhookWinEvent(h2);
+            eprintln!("windows: {:?}", SEEN.lock().unwrap());
+            set_dialog_owner(0);
+            let _ = DestroyWindow(hwnd);
+            eprintln!("rename: {r:?}; WM_ENABLE wParams: {:?}", ENABLES.lock().unwrap());
+            let seen = SEEN.lock().unwrap().clone();
+            let _ = std::fs::remove_dir_all(&d);
+            assert_eq!(r, Ok(true));
+            assert!(d.join("aaa2").exists() || !d.exists());
+            assert!(!seen.iter().any(|s| s.contains("OperationStatusWindow")), "the engine showed its progress window: {seen:?}");
+            assert!(ENABLES.lock().unwrap().is_empty());
+        }
     }
 }
