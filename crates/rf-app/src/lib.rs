@@ -1212,6 +1212,9 @@ pub fn main() {
                 installer::count_start(cx);
                 donate::refresh();
                 start_mark("opening the window");
+                // (Explorer asking for Home, with a folder chosen for new tabs and "Open a new tab" at startup: that folder, as for a
+                // plain start; see `workspace::startup_folder`)
+                let start = start.filter(|l| !(*l == Location::Home && workspace::startup_folder(cx.global::<settings::Settings>()).is_some()));
                 open_main_window(if open_look_settings { Some(Location::Settings) } else { start }, None, None, cx);
                 start_mark("window opened");
                 fast_start::remember(cx);

@@ -900,11 +900,25 @@ impl From<Option<Location>> for WindowStart {
     }
 }
 
+/// The folder a new window opens at when Settings → Startup is "Open a new tab" and new tabs open a folder of the user's own
+/// (`new_tab_folder`, while it is there).
+pub(crate) fn startup_folder(prefs: &crate::settings::Settings) -> Option<PathBuf> {
+    (prefs.startup == crate::settings::StartupPref::NewTab && prefs.new_tab_opens == crate::settings::NewTabOpens::Folder && !prefs.new_tab_folder.is_empty())
+        .then(|| PathBuf::from(&prefs.new_tab_folder))
+        .filter(|p| p.is_dir())
+}
+
 pub(crate) fn can_restore_win_e_session(prefs: &crate::settings::Settings) -> bool {
     prefs.run_in_background && prefs.startup == crate::settings::StartupPref::Continue && !prefs.session_tabs.is_empty()
 }
 
 fn launch_window_start(msg: &str, has_browser_window: bool, loc: Location, prefs: &crate::settings::Settings) -> WindowStart {
+    // A window asked for at Home or This PC (Win+E, Explorer's own window caught) opens as a plain start, so "Open a new tab"
+    // with a folder chosen for new tabs opens that folder (see `startup_folder`); also beside another window, which Win+E opens
+    // with "Open folders from other programs in a new window" on.
+    if startup_folder(prefs).is_some() && (loc == Location::Home || msg.trim() == WIN_E_ARG || msg.trim() == WIN_E_PLACE) {
+        return WindowStart::Default;
+    }
     if !has_browser_window {
         if msg.trim().is_empty() {
             return WindowStart::Default;
@@ -1510,7 +1524,9 @@ impl Workspace {
                 }
                 this.activate(0, window, cx);
             }
-            None => this.open_tab(Location::Home, window, cx),
+            // "Open a new tab" with a folder chosen for new tabs: the first window opens there too, not at Home (it opened Home
+            // while the "+" opened the chosen folder)
+            None => this.open_tab(startup_folder(&prefs).map(Location::Path).unwrap_or(Location::Home), window, cx),
         }
         if let Some(loc) = extra_tab {
             this.open_tab(loc, window, cx);
@@ -9333,6 +9349,35 @@ mod launch_tests {
         assert_eq!(launch_window_start("", false, Location::Home, &prefs), WindowStart::Default);
         assert_eq!(launch_window_start("  ", false, Location::Home, &prefs), WindowStart::Default);
         assert_eq!(launch_window_start("", true, Location::Home, &prefs), WindowStart::At(Location::Home));
+    }
+
+    /// "Open a new tab" at startup with a folder chosen for new tabs: a window asked for plainly, at Home or by Win+E opens as a
+    /// plain start (which opens that folder); a folder asked for by name still opens that folder.
+    #[test]
+    fn a_new_window_at_home_opens_the_folder_chosen_for_new_tabs() {
+        use super::{WIN_E_ARG, WindowStart, launch_window_start, startup_folder};
+        use crate::settings::{NewTabOpens, Settings, StartupPref};
+        let dir = std::env::temp_dir();
+        let mut prefs = Settings::default();
+        prefs.startup = StartupPref::NewTab;
+        prefs.new_tab_opens = NewTabOpens::Folder;
+        prefs.new_tab_folder = dir.to_string_lossy().into_owned();
+        assert_eq!(startup_folder(&prefs), Some(dir.clone()));
+        assert_eq!(launch_window_start("", false, Location::Home, &prefs), WindowStart::Default);
+        assert_eq!(launch_window_start("shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}", false, Location::Home, &prefs), WindowStart::Default);
+        let (pc, _) = parse_launch(WIN_E_ARG);
+        assert_eq!(launch_window_start(WIN_E_ARG, false, pc, &prefs), WindowStart::Default);
+        let docs = Location::Path(PathBuf::from(r"C:\Docs"));
+        assert_eq!(launch_window_start(r"C:\Docs", false, docs.clone(), &prefs), WindowStart::At(docs));
+        // beside another window too (Win+E with "Open folders from other programs in a new window")
+        assert_eq!(launch_window_start("", true, Location::Home, &prefs), WindowStart::Default);
+        let (pc, _) = parse_launch(WIN_E_ARG);
+        assert_eq!(launch_window_start(WIN_E_ARG, true, pc, &prefs), WindowStart::Default);
+        prefs.startup = StartupPref::Continue;
+        assert_eq!(startup_folder(&prefs), None);
+        prefs.startup = StartupPref::NewTab;
+        prefs.new_tab_folder = r"Z:\no\such\folder".into();
+        assert_eq!(startup_folder(&prefs), None);
     }
 
     #[test]
