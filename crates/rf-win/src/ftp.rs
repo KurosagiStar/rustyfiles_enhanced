@@ -32,6 +32,11 @@ pub fn is_ftp(p: &Path) -> bool {
     p.to_str().is_some_and(|s| s.len() > 6 && s.as_bytes()[..6].eq_ignore_ascii_case(b"ftp://"))
 }
 
+/// An FTP or SFTP server's location: one that is not on this PC's disks, whose items Windows' own file calls cannot reach.
+pub fn is_remote(p: &Path) -> bool {
+    is_ftp(p) || crate::sftp::is_sftp(p)
+}
+
 impl FtpUrl {
     pub fn parse(s: &str) -> Option<FtpUrl> {
         let s = s.replace('\\', "/");

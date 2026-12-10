@@ -1140,7 +1140,7 @@ mod new_tab_tests {
 /// the UI thread for seconds); a folder merely named like an archive goes without the button.
 pub(crate) fn tab_terminal_dir(loc: &Location) -> Option<PathBuf> {
     let Location::Path(p) = loc else { return None };
-    (!rf_win::ftp::is_ftp(p) && rf_win::network::server_root(p).is_none() && !crate::nav_touch::may_hold_archive(p))
+    (!rf_win::ftp::is_remote(p) && rf_win::network::server_root(p).is_none() && !crate::nav_touch::may_hold_archive(p))
         .then(|| p.clone())
 }
 
@@ -1779,7 +1779,7 @@ impl Workspace {
             FolderEvent::ToOtherPane(kind, paths) => {
                 if let Some(other) = this.other_pane(emitter) {
                     let dest = match other.read(cx).location() {
-                        Location::Path(p) if !rf_win::ftp::is_ftp(p) && rf_win::network::server_root(p).is_none() => Some(p.clone()),
+                        Location::Path(p) if !rf_win::ftp::is_remote(p) && rf_win::network::server_root(p).is_none() => Some(p.clone()),
                         _ => None,
                     };
                     if let Some(dest) = dest {
@@ -1862,6 +1862,7 @@ impl Workspace {
                     let _ = view.update(cx, |v, cx| v.refresh(cx));
                 });
             }
+            FolderEvent::SftpQuestion(q) => crate::sftp_ask::ask(q.clone(), emitter.downgrade(), window, cx),
             FolderEvent::BulkRename(paths) => this.open_bulk_rename(paths.clone(), window, cx),
             FolderEvent::AddToShelf(paths) => {
                 let paths = paths.clone();
@@ -2899,7 +2900,7 @@ impl Workspace {
             ShelfEvent::Transfer(kind, items) => {
                 let dest = match self.active_tab().read(cx).location() {
                     Location::Path(p)
-                        if !rf_win::ftp::is_ftp(p) && rf_win::network::server_root(p).is_none() =>
+                        if !rf_win::ftp::is_remote(p) && rf_win::network::server_root(p).is_none() =>
                     {
                         Some(p.clone())
                     }
@@ -4443,7 +4444,7 @@ impl Workspace {
         }
         let has = paths
             .iter()
-            .any(|p| !rf_win::ftp::is_ftp(p) && crate::is_dir_bounded(p.clone(), std::time::Duration::from_millis(300)).unwrap_or(false));
+            .any(|p| !rf_win::ftp::is_remote(p) && crate::is_dir_bounded(p.clone(), std::time::Duration::from_millis(300)).unwrap_or(false));
         self.pin_drag_dirs = Some((first.clone(), has));
         has
     }
@@ -6036,7 +6037,7 @@ impl Workspace {
                         }
                     })
                     .on_drop(|paths: &ExternalPaths, _, cx| {
-                        let items: Vec<PathBuf> = paths.paths().iter().filter(|p| !rf_win::ftp::is_ftp(p)).cloned().collect();
+                        let items: Vec<PathBuf> = paths.paths().iter().filter(|p| !rf_win::ftp::is_remote(p)).cloned().collect();
                         if !items.is_empty() {
                             crate::status_center::delete(cx, items, false);
                         }

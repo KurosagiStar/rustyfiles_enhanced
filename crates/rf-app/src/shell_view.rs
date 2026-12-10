@@ -14,6 +14,13 @@ pub fn read_only_notice(cx: &mut gpui_kit::App) {
     });
 }
 
+/// The same for an SFTP server, whose first version only browses (issue 1379): opening, copying and changing come with transfers.
+pub fn sftp_read_only_notice(cx: &mut gpui_kit::App) {
+    crate::status_center::start(cx, t!("This SFTP folder can only be browsed").to_string(), |_| {
+        Err(anyhow::anyhow!(t!("Opening, copying and changing files on an SFTP server come in a later version.")))
+    });
+}
+
 /// Ctrl+C on items of a shell folder: they are copied into a fresh temp folder with the shell's
 /// copy engine (Status Center shows it), then those copies go on the clipboard. The clipboard is
 /// emptied at once so a quick paste cannot paste what was there before, and what the user

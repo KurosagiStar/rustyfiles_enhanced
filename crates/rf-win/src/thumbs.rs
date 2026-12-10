@@ -150,7 +150,29 @@ pub fn set_video_thumbnail(f: fn(&Path, u32) -> Option<Bgra>) {
     let _ = VIDEO_THUMBNAIL.set(f);
 }
 
+/// The folder of [`stand_in`]s.
+fn stand_in_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("rustyfiles-icon-types")
+}
+
+/// A local stand-in whose icon is a type's, for an item the shell cannot be asked about: one on an SFTP server, whose
+/// `sftp://` address the shell takes for a web address and draws as a globe (issue 1379). An empty folder, or an empty file with
+/// the item's extension; made by the worker that asks for its icon. Pure.
+pub fn stand_in(is_dir: bool, ext: &str) -> std::path::PathBuf {
+    // (a server's name may hold what a Windows name cannot: such an extension is left out, and the file has the plain file's icon)
+    let fits = !ext.is_empty() && ext.len() <= 32 && !ext.chars().any(|c| c.is_control() || r#"<>:"/\|?*. "#.contains(c));
+    stand_in_dir().join(match (is_dir, fits) {
+        (true, _) => "folder".to_string(),
+        (false, true) => format!("item.{ext}"),
+        (false, false) => "item".to_string(),
+    })
+}
+
 pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
+    if path.starts_with(stand_in_dir()) && !path.exists() {
+        let _ = std::fs::create_dir_all(stand_in_dir());
+        let _ = if path.file_name().is_some_and(|n| n == "folder") { std::fs::create_dir(path) } else { std::fs::write(path, b"") };
+    }
     if matches!(kind, Kind::Thumbnail) {
         if let Some(b) = design_thumbnail(path, size) {
             return Ok(b);
@@ -608,6 +630,17 @@ impl ThumbPool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stand_in_has_the_type_and_nothing_a_windows_name_cannot_hold() {
+        use super::stand_in;
+        assert!(stand_in(true, "txt").ends_with("rustyfiles-icon-types/folder"));
+        assert!(stand_in(false, "txt").ends_with("item.txt"));
+        assert!(stand_in(false, "").ends_with("item"));
+        for odd in ["t:x", "a/b", "x?", "..", "a b", "\u{1}"] {
+            assert!(stand_in(false, odd).ends_with("item"), "{odd}");
+        }
+    }
+
     /// Issue 1440: a JPG the shell gave no thumbnail for showed its icon. Our own decoders make one from the file alone, at the asked
     /// size, upright, whatever Windows' codecs do; only picture types every PC reads are tried this way.
     #[test]

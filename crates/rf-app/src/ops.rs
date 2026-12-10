@@ -296,10 +296,19 @@ impl FolderView {
         if shell {
             crate::shell_view::read_only_notice(cx);
         }
-        shell
+        let sftp = self.location().path().is_some_and(rf_win::sftp::is_sftp);
+        if sftp {
+            crate::shell_view::sftp_read_only_notice(cx);
+        }
+        shell || sftp
     }
 
     pub fn copy_to_clipboard(&mut self, kind: Transfer, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.location().path().is_some_and(rf_win::sftp::is_sftp) {
+            // (an SFTP item on the clipboard would be pasted as a local path: transfers come later, issue 1379)
+            crate::shell_view::sftp_read_only_notice(cx);
+            return;
+        }
         if matches!(self.location(), rf_core::Location::Shell { .. }) {
             // items of a phone: copied out with the shell's engine; a cut deletes them from the device once they were pasted
             crate::shell_view::copy_items(cx, self.selection_shell(), kind == rf_win::fileops::Transfer::Move);
@@ -739,6 +748,10 @@ impl FolderView {
         }
         if rf_win::ftp::is_ftp(&paths[0]) {
             self.delete_on_ftp(paths, window, cx);
+            return;
+        }
+        if rf_win::sftp::is_sftp(&paths[0]) {
+            crate::shell_view::sftp_read_only_notice(cx);
             return;
         }
         // inside an archive: remove the entries from it (always asks: there is no recycle bin).

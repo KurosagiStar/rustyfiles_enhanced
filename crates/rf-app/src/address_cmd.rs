@@ -64,7 +64,7 @@ impl Workspace {
         };
         let tab = self.active_tab().clone();
         let open_dir = match tab.read(cx).location() {
-            Location::Path(p) if !rf_win::ftp::is_ftp(p) && rf_win::network::server_root(p).is_none() && crate::archive_view::split(p).is_none() => Some(p.clone()),
+            Location::Path(p) if !rf_win::ftp::is_remote(p) && rf_win::network::server_root(p).is_none() && crate::archive_view::split(p).is_none() => Some(p.clone()),
             _ => None,
         };
         if self.picker.is_some() {
@@ -162,7 +162,7 @@ fn has_trailing_sep(raw: &str) -> bool {
 fn picker_file_check_possible(typed: &Path, candidate: &Path, raw_text: &str, from_completion: bool) -> bool {
     !from_completion
         && !has_trailing_sep(raw_text)
-        && !rf_win::ftp::is_ftp(typed)
+        && !rf_win::ftp::is_remote(typed)
         && rf_win::network::server_root(typed).is_none()
         && candidate.is_absolute()
         && candidate.parent().is_some()

@@ -64,7 +64,7 @@ pub(crate) fn can_bulk_rename(paths: &[PathBuf]) -> bool {
         return false;
     };
     paths.len() >= 2
-        && !rf_win::ftp::is_ftp(dir)
+        && !rf_win::ftp::is_remote(dir)
         && !crate::archive_view::is_browsable_path_by_name(dir)
         && paths.iter().all(|p| p.parent() == Some(dir))
 }

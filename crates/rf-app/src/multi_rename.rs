@@ -77,7 +77,7 @@ impl FolderView {
             return false;
         }
         let Some(dir) = self.parent_of(order[0]).map(|d| d.to_path_buf()) else { return false };
-        if rf_win::ftp::is_ftp(&dir)
+        if rf_win::ftp::is_remote(&dir)
             || order.iter().any(|&ei| self.parent_of(ei) != Some(dir.as_path()))
             || crate::archive_view::split_inside(&dir.join(&*self.entry(order[0]).name)).is_some()
         {
