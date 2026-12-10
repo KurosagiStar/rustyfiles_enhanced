@@ -3212,6 +3212,7 @@ impl Workspace {
             let tab_dir = location.path().map(Path::to_path_buf);
             let shell_tab_icon = if windows_tab_icons {
                 match &location {
+                    Location::Home => self.images.update(cx, |images, cx| images.shell_icon_ui("::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}", 16, cx)),
                     Location::Path(path) => self.images.update(cx, |images, cx| images.shell_icon_ui(&path.to_string_lossy(), 16, cx)),
                     Location::Shell { parsing, .. } => self.images.update(cx, |images, cx| images.shell_icon_ui(parsing, 16, cx)),
                     Location::RecycleBin => {
@@ -5380,7 +5381,9 @@ impl Workspace {
         let shell_icon = if windows_icons {
             let icon_px = if rail { 18 } else { 16 };
             match &target {
-                Location::Home => None,
+                Location::Home => self.images.update(cx, |images, cx| {
+                    images.shell_icon_ui("::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}", icon_px, cx)
+                }),
                 Location::RecycleBin => {
                     let state = self.places.read(cx).recycle_full.map_or(0, |full| if full { 2 } else { 1 });
                     self.images.update(cx, |images, cx| {
@@ -5722,9 +5725,9 @@ impl Workspace {
             .track_scroll(&sidebar_scroll)
             // (the rail keeps no room for the scrollbar: on a strip 56 px wide those 20 px and the 8 on the right put the icons, the
             // drives' letters and the dividers off its middle, as in the Open / Save dialog, which starts on the rail)
-            .when(explorer_look && !rail, |d| d.pl(px(28.)).pr_2().py_2().scrollbar_width(px(SIDEBAR_BAR_ROOM)))
+            .when(explorer_look && !rail, |d| d.pl(px(18.)).pr_2().py_2().scrollbar_width(px(SIDEBAR_BAR_ROOM)))
             .when(explorer_look && rail, |d| d.px(px(2.)).py_2())
-            .when(!explorer_look, |d| d.pl(px(28.)).pr_2().py_1())
+            .when(!explorer_look, |d| d.pl(px(18.)).pr_2().py_1())
             .on_drag_move::<ExternalPaths>(cx.listener(|this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
                 if !this.sidebar_ext_drag {
                     this.sidebar_ext_drag = true;
@@ -5821,6 +5824,7 @@ impl Workspace {
             head = head.child(
                 div()
                     .id(("sb-pin-wrap", i))
+                    .when(!rail, |d| d.pl(px(18.)))
                     .when(explorer_look, |d| d.flex_shrink_0())
                     .on_drag(drag, |d: &PinDrag, _, _, cx| cx.new(|_| d.clone()))
                     .drag_over::<PinDrag>(move |s, d: &PinDrag, _, _| {
@@ -5963,7 +5967,7 @@ impl Workspace {
                 let chev = div()
                     .id("sb-this-pc-fold")
                     .absolute()
-                    .left(px(-18.))
+                    .left(px(-16.))
                     .size(px(16.))
                     .flex()
                     .items_center()
