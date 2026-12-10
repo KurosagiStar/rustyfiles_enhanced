@@ -1,4 +1,4 @@
-<h1 align="center">rustyfiles_legacy</h1>
+<h1 align="center">Rustyfiles Legacy</h1>
 
 <p align="center">
   <b>A fork of <a href="https://github.com/gelenmedya/rustyfiles">rustyfiles</a> focused on matching the native Windows 11 File Explorer look and layout — while keeping Rust's speed and adding quality-of-life fixes.</b>
