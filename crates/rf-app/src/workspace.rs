@@ -7912,6 +7912,9 @@ fn breadcrumbs(path: &Path, real: bool) -> Vec<(String, Location)> {
     if let Some(server) = rf_win::network::server_root(path) {
         return vec![(rf_core::history::redact_credentials(&server), Location::Path(path.to_path_buf()))];
     }
+    if rf_win::ftp::is_ftp(path) {
+        return ftp_breadcrumbs(path);
+    }
     let mut out = Vec::new();
     let mut acc = PathBuf::new();
     for comp in path.components() {
@@ -7930,6 +7933,24 @@ fn breadcrumbs(path: &Path, real: bool) -> Vec<(String, Location)> {
             None => rf_core::history::redact_credentials(comp.as_os_str().to_string_lossy().trim_end_matches('\\')),
         };
         out.push((label, Location::Path(acc.clone())));
+    }
+    out
+}
+
+/// An FTP folder's crumbs, made from its address: the server (its user, never its password, in the label), then each folder. Taken
+/// apart as a path, `ftp://` is no root: its two slashes were lost and every crumb, and a pin made from one, became `ftp:\...`
+/// (issue 1800).
+fn ftp_breadcrumbs(path: &Path) -> Vec<(String, Location)> {
+    let s = path.to_string_lossy().replace('\\', "/");
+    let Some(i) = s.find("://") else { return Vec::new() };
+    let (scheme, rest) = s.split_at(i + 3);
+    let authority = rest.split('/').next().unwrap_or_default();
+    let mut acc = format!("{scheme}{authority}");
+    let mut out = vec![(rf_core::history::redact_credentials(authority), Location::Path(PathBuf::from(&acc)))];
+    for seg in rest[authority.len()..].split('/').filter(|s| !s.is_empty()) {
+        acc.push('/');
+        acc.push_str(seg);
+        out.push((seg.to_string(), Location::Path(PathBuf::from(&acc))));
     }
     out
 }
@@ -9201,6 +9222,28 @@ mod tests {
         assert_eq!(s, vec![("synology".to_string(), Location::Path(PathBuf::from(r"\\synology")))]);
         let share = breadcrumbs(Path::new(r"\\synology\series\a"), false);
         assert_eq!(share.last().map(|c| &c.1), Some(&Location::Path(PathBuf::from(r"\\synology\series\a"))));
+    }
+
+    /// Issue 1800: an FTP folder's crumbs keep its address. Built from the path's parts, `ftp://u:pw@host/enpub` came out as
+    /// `ftp:\u:pw@host\enpub`, which a pin made from the crumb's menu then kept and could not open after a restart.
+    #[test]
+    fn an_ftp_folders_crumbs_keep_its_address() {
+        let c = breadcrumbs(Path::new("ftp://u:pw@host:2121/enpub/sub"), false);
+        let locs: Vec<_> = c.iter().map(|(_, l)| l.clone()).collect();
+        assert_eq!(
+            locs,
+            vec![
+                Location::Path(PathBuf::from("ftp://u:pw@host:2121")),
+                Location::Path(PathBuf::from("ftp://u:pw@host:2121/enpub")),
+                Location::Path(PathBuf::from("ftp://u:pw@host:2121/enpub/sub")),
+            ]
+        );
+        let labels: Vec<_> = c.iter().map(|(l, _)| l.as_str()).collect();
+        // (the password is never shown in a crumb)
+        assert_eq!(labels, vec!["u@host:2121", "enpub", "sub"]);
+        // the server alone, and a path that came back with backslashes
+        assert_eq!(breadcrumbs(Path::new("ftp://host"), false), vec![("host".to_string(), Location::Path(PathBuf::from("ftp://host")))]);
+        assert_eq!(breadcrumbs(Path::new(r"ftp://host\a"), false).last().map(|c| &c.1), Some(&Location::Path(PathBuf::from("ftp://host/a"))));
     }
 
     #[test]

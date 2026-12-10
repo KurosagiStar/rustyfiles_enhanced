@@ -213,7 +213,15 @@ pub(crate) fn to_entry(d: &WIN32_FIND_DATAW) -> Option<Entry> {
     );
     // (the find data carries a reparse point's tag in `dwReserved0`)
     e.link = a & attrs::REPARSE_POINT != 0 && is_link_tag(d.dwReserved0);
+    e.cloud = a & attrs::REPARSE_POINT != 0 && is_cloud_tag(d.dwReserved0);
     Some(e)
+}
+
+/// A Cloud Files placeholder's reparse tag (IO_REPARSE_TAG_CLOUD and its sixteen provider subtypes `0x9000_X01A`).
+fn is_cloud_tag(tag: u32) -> bool {
+    const IO_REPARSE_TAG_CLOUD: u32 = 0x9000_001A;
+    const SUBTYPE_BITS: u32 = 0x0000_F000;
+    tag & !SUBTYPE_BITS == IO_REPARSE_TAG_CLOUD
 }
 
 /// The reparse tags of a symbolic link and of a junction (or a volume mount point): the ones Explorer marks with its arrow.
@@ -226,6 +234,18 @@ fn is_link_tag(tag: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 1719: Huawei Family Storage marks its folders only with a Cloud Files tag (`0x9000601a`, attributes 0x410), with none
+    /// of the "online only" bits OneDrive sets, so a synced folder that held only folders showed no Status column.
+    #[test]
+    fn a_cloud_files_tag_of_any_provider_is_a_cloud_item() {
+        for tag in [0x9000_001A, 0x9000_401A, 0x9000_601A, 0x9000_701A, 0x9000_F01A] {
+            assert!(is_cloud_tag(tag), "{tag:#x}");
+        }
+        for tag in [0xA000_0003, 0xA000_000C, 0x8000_0013, 0x8000_0017, 0] {
+            assert!(!is_cloud_tag(tag), "{tag:#x}");
+        }
+    }
 
     #[test]
     fn a_folder_with_files_only_has_no_subfolder() {
