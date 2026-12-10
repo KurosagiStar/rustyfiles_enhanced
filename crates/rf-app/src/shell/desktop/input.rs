@@ -175,6 +175,12 @@ impl DesktopView {
 
     pub(super) fn on_tile_down(&mut self, id: &ItemId, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        // an open menu closes on this press at once (a Discord report, 2026-12-10: it sometimes needed a second click): the desktop is
+        // never activated by a click, so the menu's own close on losing activation does not run, and its watch of the buttons, a look
+        // every 120 ms, misses a short click
+        if crate::fluent_menu::is_open(cx) {
+            crate::fluent_menu::close(window, cx);
+        }
         self.notice = None;
         self.menu_at.clear();
         self.typing.reset();
@@ -211,6 +217,12 @@ impl DesktopView {
     }
 
     pub(super) fn on_background_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // an open menu closes on this press at once (a Discord report, 2026-12-10: it sometimes needed a second click): the desktop is
+        // never activated by a click, so the menu's own close on losing activation does not run, and its watch of the buttons, a look
+        // every 120 ms, misses a short click
+        if crate::fluent_menu::is_open(cx) {
+            crate::fluent_menu::close(window, cx);
+        }
         window.focus(&self.focus, cx);
         self.notice = None;
         self.menu_at.clear();

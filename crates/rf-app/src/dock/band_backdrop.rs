@@ -40,6 +40,10 @@ static VSYNC_ON: AtomicBool = AtomicBool::new(false);
 pub(super) struct MonInput {
     pub mon: MonId,
     pub wanted: bool,
+    /// A full-screen app is currently in front on this monitor (islands hide immediately, so the backdrop hides in lockstep).
+    pub fullscreen: bool,
+    /// Full monitor rectangle (device px) used for a one-shot full-screen check when starting a retract.
+    pub monitor_rect: Rect,
     pub read_pending: bool,
     pub style: Style,
     pub dark: bool,
@@ -179,6 +183,35 @@ fn inset_start_rect(start_raw: Rect, win_rect: Rect, radius_px: f32, edge: DockE
             )
         }
     }
+}
+
+/// Full-screen windows hide the Dock islands immediately (0 ms), so the backdrop hides in lockstep instead of
+/// retracting over a game or full-screen video. Probes `probe_fullscreen` at most once when starting a retract,
+/// catching the brief gap before the periodic full-screen poll updates `dock.fullscreen`.
+fn should_hide_immediately(
+    fullscreen: bool,
+    want: f32,
+    active: bool,
+    target: f32,
+    arming: bool,
+    probe_fullscreen: impl FnOnce() -> bool,
+) -> bool {
+    if fullscreen {
+        return true;
+    }
+    want <= 0.5 && active && (target > 0.5 || arming) && probe_fullscreen()
+}
+
+fn hide_immediately(entry: &mut MonAnim, inp: MonInput) {
+    let next_style = entry.pending_style.take().unwrap_or(inp.style);
+    entry.style = next_style;
+    entry.progress = 0.0;
+    entry.from = 0.0;
+    entry.target = 0.0;
+    entry.dur_ms = 0;
+    entry.arming_since = None;
+    entry.disarming = None;
+    entry.last = MonInput { style: next_style, ..inp };
 }
 
 fn step_linear(progress: &mut f32, from: f32, target: f32, started: Instant, dur_ms: u64, now: Instant) {
@@ -348,6 +381,11 @@ pub(super) fn refresh(cx: &mut App) {
                         }
                     };
 
+                    if inp.fullscreen {
+                        hide_immediately(entry, inp);
+                        continue;
+                    }
+
                     let (next_style, pending) = resolve_style_change(entry.style, inp.style, entry.is_active(), animations_on);
                     if next_style != entry.style {
                         entry.style = next_style;
@@ -378,6 +416,17 @@ pub(super) fn refresh(cx: &mut App) {
                     } else {
                         0.0
                     };
+                    if should_hide_immediately(
+                        inp.fullscreen,
+                        want,
+                        entry.is_active(),
+                        entry.target,
+                        entry.arming_since.is_some(),
+                        || rf_win::dock::fullscreen::on_monitor(inp.monitor_rect),
+                    ) {
+                        hide_immediately(entry, inp);
+                        continue;
+                    }
                     advance_mon(entry, Some(inp), want, animations_on, now, &mut tone_refresh);
                 }
             }
@@ -694,10 +743,40 @@ pub(super) fn stop(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use rf_win::dock::layout::{DockEdge, Rect};
+
     use super::{
-        LifecycleAction, StopAction, Style, blur_island_tone_lock, lifecycle_action, reconcile_stop_state, resolve_style_change,
-        smooth_alpha,
+        DisarmState, LifecycleAction, MonAnim, MonInput, StopAction, Style, blur_island_tone_lock, hide_immediately,
+        lifecycle_action, reconcile_stop_state, resolve_style_change, should_hide_immediately, smooth_alpha,
     };
+    use crate::dock::host::MonId;
+
+    fn sample_input(style: Style, wanted: bool, fullscreen: bool) -> MonInput {
+        let band = Rect::new(0, 1380, 2560, 1440);
+        MonInput {
+            mon: MonId::HOME,
+            wanted,
+            fullscreen,
+            monitor_rect: Rect::new(0, 0, 2560, 1440),
+            read_pending: false,
+            style,
+            dark: true,
+            use_glass: true,
+            edge: DockEdge::Bottom,
+            band,
+            left_glass: None,
+            middle_glass: Some(Rect::new(900, 1388, 1660, 1436)),
+            right_glass: None,
+            left_win: None,
+            middle_win: Some(Rect::new(900, 1388, 1660, 1436)),
+            right_win: None,
+            radius_px: 14.0,
+            behind_hwnd: 100,
+            middle_hwnd: 200,
+        }
+    }
 
     #[test]
     fn backdrop_tasks_run_only_while_the_setting_is_on() {
@@ -757,5 +836,59 @@ mod tests {
         assert_eq!(blur_island_tone_lock(true, 0.16, false), Some(false));
         assert_eq!(blur_island_tone_lock(true, 1.0, true), Some(true));
         assert_eq!(blur_island_tone_lock(true, 1.0, false), Some(false));
+    }
+
+    #[test]
+    fn fullscreen_hides_immediately_and_probes_only_on_retract_start() {
+        let probes = std::cell::Cell::new(0u32);
+        let count_probe = |ans: bool| {
+            probes.set(probes.get() + 1);
+            ans
+        };
+
+        // Known fullscreen always hides immediately without probing.
+        assert!(should_hide_immediately(true, 0.0, true, 1.0, false, || count_probe(false)));
+        assert!(should_hide_immediately(true, 1.0, true, 0.0, false, || count_probe(false)));
+        assert_eq!(probes.get(), 0);
+
+        // Steady/expanding, idle, or already mid-retract never probes on VSync frames.
+        assert!(!should_hide_immediately(false, 1.0, true, 1.0, false, || count_probe(true)));
+        assert!(!should_hide_immediately(false, 0.0, false, 0.0, false, || count_probe(true)));
+        assert!(!should_hide_immediately(false, 0.0, true, 0.0, false, || count_probe(true)));
+        assert_eq!(probes.get(), 0);
+
+        // Transitioning into a retract probes once: hides immediately if a full-screen window is already there,
+        // otherwise lets the normal retract animation run.
+        assert!(should_hide_immediately(false, 0.0, true, 1.0, false, || count_probe(true)));
+        assert!(!should_hide_immediately(false, 0.0, true, 1.0, false, || count_probe(false)));
+        assert!(should_hide_immediately(false, 0.0, true, 0.0, true, || count_probe(true)));
+        assert_eq!(probes.get(), 3);
+    }
+
+    #[test]
+    fn hide_immediately_clears_active_animation_disarm_and_pending_style() {
+        let now = Instant::now();
+        let mut entry = MonAnim::new(sample_input(Style::MergeBar, true, false), now);
+        entry.progress = 0.85;
+        entry.from = 0.0;
+        entry.target = 1.0;
+        entry.dur_ms = 520;
+        entry.arming_since = Some(now);
+        entry.disarming = Some(DisarmState { since: now, mid_seq: 7, post_ticks: 1, use_glass: true });
+        entry.pending_style = Some(Style::Blur);
+
+        hide_immediately(&mut entry, sample_input(Style::MergeBar, false, true));
+
+        assert!(!entry.is_active());
+        assert!(!entry.is_animating());
+        assert_eq!(entry.progress, 0.0);
+        assert_eq!(entry.from, 0.0);
+        assert_eq!(entry.target, 0.0);
+        assert_eq!(entry.dur_ms, 0);
+        assert!(entry.arming_since.is_none());
+        assert!(entry.disarming.is_none());
+        assert_eq!(entry.style, Style::Blur, "queued style settles cleanly while hidden");
+        assert!(entry.pending_style.is_none());
+        assert!(entry.last.fullscreen);
     }
 }

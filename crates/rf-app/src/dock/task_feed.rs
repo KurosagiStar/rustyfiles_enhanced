@@ -71,6 +71,10 @@ fn on_change(changes: Changes) {
     }
     // (the thin dock asks whether a maximised window is there; one atomic read when its setting is off)
     super::thin::task_changed();
+    if changes.list {
+        // A window appeared, hid, closed, or cloaked (e.g. an unfocused window closed over a full-screen game).
+        rf_win::dock::system::check_fullscreen_now();
+    }
 }
 
 /// Whether a listing made at `at_events` / `age` still answers a request that comes when the counter is `now_events`.

@@ -1157,6 +1157,11 @@ impl MenuView {
                     self.hl = Some((self.open.len(), usize::MAX));
                 }
                 self.skip_to_selectable(if key == "down" { 1 } else { -1 }, cx);
+                // a list taller than the screen scrolls with the highlight (discussion 1868: only the mouse moved it). In the liquid
+                // look the highlight's capsule is the list's first child, so the rows come one later.
+                if let Some((lv, ix)) = self.hl {
+                    self.scroll_of(lv).scroll_to_item(ix + usize::from(self.liquid));
+                }
                 cx.notify();
             }
             "right" => {

@@ -917,12 +917,16 @@ impl FolderView {
             if folder { fileops::new_folder(&dir, &name) } else { fileops::new_text_file(&dir, &name) }
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(path) = task.await {
-                crate::undo::push(crate::undo::UndoOp::Created { path: path.clone() });
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                let _ = this.update(cx, |v, cx| {
-                    v.expect_new_item(name, cx);
-                });
+            match task.await {
+                Ok(path) => {
+                    crate::undo::push(crate::undo::UndoOp::Created { path: path.clone() });
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                    let _ = this.update(cx, |v, cx| {
+                        v.expect_new_item(name, cx);
+                    });
+                }
+                // (issue 1858: a failure said nothing at all, so the click looked dead)
+                Err(e) => tell_new_item_failed(e, cx),
             }
         })
         .detach();
@@ -938,16 +942,34 @@ impl FolderView {
         let name = t!("Yeni klasör").to_string();
         let task = cx.background_spawn(async move { fileops::new_folder(&dir, &name) });
         cx.spawn(async move |this, cx| {
-            if let Ok(folder) = task.await {
-                let name = folder.file_name().map(|n| n.to_string_lossy().into_owned());
-                let _ = this.update(cx, |v, cx| {
-                    crate::status_center::transfer(cx, Transfer::Move, items, folder.clone());
-                    v.expect_new_item(name, cx);
-                });
+            match task.await {
+                Ok(folder) => {
+                    let name = folder.file_name().map(|n| n.to_string_lossy().into_owned());
+                    let _ = this.update(cx, |v, cx| {
+                        crate::status_center::transfer(cx, Transfer::Move, items, folder.clone());
+                        v.expect_new_item(name, cx);
+                    });
+                }
+                Err(e) => tell_new_item_failed(e, cx),
             }
         })
         .detach();
     }
+}
+
+/// A new folder or text file could not be made: logged, and told in the active window with Windows' reason (issue 1858: "New Folder
+/// is not working", nothing happened at all).
+fn tell_new_item_failed(e: impl std::fmt::Display, cx: &mut AsyncApp) {
+    let text = format!("{}: {e}", t!("Yeni öğe oluşturulamadı"));
+    log::warn!("new item: {e}");
+    let _ = cx.update(|cx| {
+        if let Some(w) = cx.active_window() {
+            let _ = w.update(cx, |_, window, cx| crate::prompt::notice(t!("Yeni"), text, window, cx));
+        }
+    });
+}
+
+impl FolderView {
 
     /// "Flatten folder": every file in the subfolders of `dir` moves up into `dir` (unique
     /// names on collisions), then the emptied subfolders are removed. Asks first.
@@ -1088,7 +1110,7 @@ impl FolderView {
             if let Some(dir) = self.parent_of(ei).map(|d| d.to_path_buf()) {
                 let from = dir.join(&old);
                 let to = dir.join(&new_name);
-                self.set_reselect(new_name.clone());
+                self.set_reselect_renamed(new_name.clone());
                 // (the row shows the new name at once, not the old one until the watcher has seen the rename)
                 self.show_renamed(&old, &new_name);
                 // Explorer-style warning when a file's extension changes.

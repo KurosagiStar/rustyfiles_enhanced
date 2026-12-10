@@ -29,8 +29,8 @@ pub mod mft;
 
 /// The helper's own version: a different one in the app than in Program Files means the copy there is old, and Windows has to be
 /// asked once more to replace it. Raised only when the helper itself changes (not with every release of the app).
-/// 2: the `mft <letter>` request (#1155).
-pub const HELPER_VERSION: u32 = 2;
+/// 3: the `shortcut` request (#384).
+pub const HELPER_VERSION: u32 = 3;
 
 /// The helper's file name, beside `rustyfiles.exe` in the app's folder and in Program Files.
 pub const EXE_NAME: &str = "rustyfiles-elevated.exe";
@@ -142,6 +142,26 @@ pub fn pipe_sddl(sid: &str) -> String {
     format!("D:P(A;;GA;;;SY)(A;;GA;;;{sid})S:(ML;;NW;;;ME)")
 }
 
+/// Editable `.lnk` properties sent over the helper pipe (mirrors `rf_win::shortcut::Details`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShortcutDetails {
+    pub target: String,
+    pub args: String,
+    pub working_dir: String,
+    pub comment: String,
+    pub show: i32,
+    pub hotkey: u16,
+    pub icon: String,
+    pub icon_index: i32,
+    pub run_as_admin: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortcutSave {
+    pub path: String,
+    pub details: ShortcutDetails,
+}
+
 /// A job the app may ask for. One line of text each; the answer is one line too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
@@ -151,6 +171,55 @@ pub enum Request {
     /// Read the file table of a fixed local NTFS volume and send back its names, sizes and folders ([`wire`]). Only a drive letter
     /// goes in: no path, no flag. The helper checks the volume itself.
     Mft(char),
+    /// Save an existing `.lnk` under the common Start Menu or Desktop folders.
+    Shortcut(ShortcutSave),
+}
+
+fn hex_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for &b in s.as_bytes() {
+        use std::fmt::Write;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn hex_decode(h: &str) -> Option<String> {
+    if !h.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(h.len() / 2);
+    for pair in h.as_bytes().chunks_exact(2) {
+        let s = std::str::from_utf8(pair).ok()?;
+        let b = u8::from_str_radix(s, 16).ok()?;
+        if b == 0 {
+            return None;
+        }
+        bytes.push(b);
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn norm_win_path(p: &std::path::Path) -> String {
+    let s = p.to_string_lossy().replace('/', "\\");
+    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    stripped.trim_end_matches('\\').to_ascii_lowercase()
+}
+
+/// Whether `path` is a `.lnk` strictly inside one of `allowed_roots` (pure path check; the helper
+/// passes canonicalized common Start Menu / Desktop directories).
+pub fn is_allowed_shortcut_path(path: &std::path::Path, allowed_roots: &[std::path::PathBuf]) -> bool {
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+        return false;
+    }
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return false;
+    }
+    let p = norm_win_path(path);
+    allowed_roots.iter().any(|root| {
+        let r = norm_win_path(root);
+        !r.is_empty() && p.len() > r.len() && p.starts_with(&r) && p.as_bytes()[r.len()] == b'\\'
+    })
 }
 
 impl Request {
@@ -159,6 +228,32 @@ impl Request {
         let line = line.trim_end_matches(['\r', '\n']);
         if line == "version" {
             return Some(Request::Version);
+        }
+        if let Some(rest) = line.strip_prefix("shortcut\t") {
+            let parts: Vec<&str> = rest.split('\t').collect();
+            if parts.len() != 10 {
+                return None;
+            }
+            let path = hex_decode(parts[0])?;
+            if path.is_empty() || !std::path::Path::new(&path).extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+                return None;
+            }
+            let details = ShortcutDetails {
+                target: hex_decode(parts[1])?,
+                args: hex_decode(parts[2])?,
+                working_dir: hex_decode(parts[3])?,
+                comment: hex_decode(parts[4])?,
+                show: parts[5].parse().ok()?,
+                hotkey: parts[6].parse().ok()?,
+                icon: hex_decode(parts[7])?,
+                icon_index: parts[8].parse().ok()?,
+                run_as_admin: match parts[9] {
+                    "1" => true,
+                    "0" => false,
+                    _ => return None,
+                },
+            };
+            return Some(Request::Shortcut(ShortcutSave { path, details }));
         }
         // `mft ` and exactly one capital ASCII letter, nothing after it (not `c:`, not `C:\`, not a second letter, not a space)
         let letter = line.strip_prefix("mft ")?;
@@ -173,6 +268,19 @@ impl Request {
         match self {
             Request::Version => "version".to_string(),
             Request::Mft(l) => format!("mft {l}"),
+            Request::Shortcut(s) => format!(
+                "shortcut\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                hex_encode(&s.path),
+                hex_encode(&s.details.target),
+                hex_encode(&s.details.args),
+                hex_encode(&s.details.working_dir),
+                hex_encode(&s.details.comment),
+                s.details.show,
+                s.details.hotkey,
+                hex_encode(&s.details.icon),
+                s.details.icon_index,
+                if s.details.run_as_admin { 1 } else { 0 },
+            ),
         }
     }
 }
@@ -383,5 +491,57 @@ mod tests {
         for bad in [&["install"][..], &["install", "--user", "S-1-5-21-x"], &["serve", "x"], &["run", "--user", SID], &[]] {
             assert_eq!(parse_args(&s(bad)), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn shortcut_request_roundtrips_and_rejects_bad_inputs() {
+        let req = Request::Shortcut(ShortcutSave {
+            path: r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\App.lnk".into(),
+            details: ShortcutDetails {
+                target: r"C:\App\app.exe".into(),
+                args: "--flag \"a\tb\"\nline2".into(),
+                working_dir: r"C:\App".into(),
+                comment: "Türkçe İ açıklama".into(),
+                show: 3,
+                hotkey: 0x064b,
+                icon: r"C:\Windows\System32\shell32.dll".into(),
+                icon_index: -2,
+                run_as_admin: true,
+            },
+        });
+        assert_eq!(Request::parse(&req.line()), Some(req));
+        for bad in [
+            "shortcut",
+            "shortcut\t",
+            "shortcut\t00\t\t\t\t\t1\t0\t\t0\t1",
+            "shortcut\t412e747874\t\t\t\t\t1\t0\t\t0\t1",
+            "shortcut\t412e6c6e6b\t\t\t\t\t1\t0\t\t0\t2",
+            "shortcut\tzz\t\t\t\t\t1\t0\t\t0\t0",
+        ] {
+            assert_eq!(Request::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn allowed_shortcut_path_checks_common_roots_strictly() {
+        let roots = vec![
+            std::path::PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu"),
+            std::path::PathBuf::from(r"C:\Users\Public\Desktop"),
+        ];
+        assert!(is_allowed_shortcut_path(
+            std::path::Path::new(r"\\?\C:\programdata\microsoft\windows\start menu\Programs\App.LNK"),
+            &roots
+        ));
+        assert!(is_allowed_shortcut_path(std::path::Path::new(r"C:\Users\Public\Desktop\App.lnk"), &roots));
+        assert!(!is_allowed_shortcut_path(std::path::Path::new(r"C:\Users\Public\Desktop\App.txt"), &roots));
+        assert!(!is_allowed_shortcut_path(
+            std::path::Path::new(r"C:\ProgramData\Microsoft\Windows\Start MenuEvil\App.lnk"),
+            &roots
+        ));
+        assert!(!is_allowed_shortcut_path(
+            std::path::Path::new(r"C:\ProgramData\Microsoft\Windows\Start Menu\..\App.lnk"),
+            &roots
+        ));
+        assert!(!is_allowed_shortcut_path(std::path::Path::new(r"C:\Users\Public\Desktop"), &roots));
     }
 }

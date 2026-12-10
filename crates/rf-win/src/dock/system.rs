@@ -98,6 +98,9 @@ pub enum SystemEvent {
     ThemeChanged,
     /// A full-screen application came to the front on the primary monitor (`true`) or left it (`false`).
     Fullscreen(bool),
+    /// A window focus or size change arrived that may affect full-screen state on a secondary monitor
+    /// (sent only while [`watch_all_monitors`] is on and the primary monitor's own state did not change).
+    FullscreenHint,
     /// The system time or time zone changed, or the machine woke up: show the clock again.
     TimeChanged,
     /// The shell window came, went or is another one (Explorer closed, restarted or replaced), and the mode is now this. Sent from the
@@ -176,6 +179,25 @@ pub fn watch_all_monitors(on: bool) {
 
 /// The system window (0: there is none), so that the host's thread can wake it.
 static SYSTEM_WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// Coalesces bursts of full-screen wake hints into at most one queued `WM_CHECK_FULLSCREEN`.
+static FS_CHECK_QUEUED: AtomicBool = AtomicBool::new(false);
+
+/// Asks the dock system thread to re-check full-screen state immediately (coalesced, non-blocking).
+pub fn check_fullscreen_now() {
+    request_fullscreen_check();
+}
+
+fn request_fullscreen_check() {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+    let h = SYSTEM_WINDOW.load(Ordering::SeqCst);
+    if h != 0 && !FS_CHECK_QUEUED.swap(true, Ordering::AcqRel) {
+        // SAFETY: posting to a window of this process; if it is gone the post fails and nothing happens.
+        if unsafe { PostMessageW(Some(HWND(h as *mut _)), WM_CHECK_FULLSCREEN, WPARAM(0), LPARAM(0)) }.is_err() {
+            FS_CHECK_QUEUED.store(false, Ordering::Release);
+        }
+    }
+}
 
 fn edge_band() -> Option<Rect> {
     *EDGE.lock().unwrap_or_else(|p| p.into_inner())
@@ -271,6 +293,7 @@ fn other_bands_plan(held: &[String], want: &[(String, i32)], present: &[String])
     (go, come)
 }
 
+const WM_CHECK_FULLSCREEN: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;
 const WM_RESERVE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 2;
 /// The message the system sends the toolbar's window about toolbars (`uCallbackMessage`).
 const WM_BAR: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
@@ -313,6 +336,8 @@ struct Ctx {
     edge_seen: (bool, Option<Rect>, Option<Rect>),
     /// The bands of the docks on the other monitors that are registered with Explorer (see [`set_other_bands`]).
     others: Vec<OtherBar>,
+    /// Whether `RegisterShellHookWindow` succeeded for this system window (deregistered on `WM_DESTROY`).
+    shell_hooked: bool,
 }
 
 impl Ctx {
@@ -353,6 +378,7 @@ impl DockSystem {
                 tray_at_registration: None,
                 edge_seen: (false, None, None),
                 others: Vec::new(),
+                shell_hooked: false,
             });
             run(ctx, tx);
             let _ = end_tx.send(());
@@ -471,6 +497,12 @@ fn remove_registered_bar() {
 fn taskbar_created() -> u32 {
     static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *ID.get_or_init(|| unsafe { windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(windows::core::w!("TaskbarCreated")) })
+}
+
+/// The registered `"SHELLHOOK"` message delivered by `RegisterShellHookWindow` for top-level activation and full-screen changes.
+fn shellhook_msg() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| unsafe { windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(windows::core::w!("SHELLHOOK")) })
 }
 
 // ---------------------------------------------------------------- the toolbar messages, straight to Explorer
@@ -976,12 +1008,52 @@ fn watch_shell(ctx: &mut Ctx, cause: Cause) {
     }
 }
 
+const HSHELL_WINDOWDESTROYED: usize = 2;
+const HSHELL_WINDOWACTIVATED: usize = 4;
+const HSHELL_RUDEAPPACTIVATED: usize = 0x8004;
+/// Shell-hook notifications Windows sends when a top-level window enters (`0x35`) or leaves (`0x36`) full screen, including
+/// borderless resize-only transitions and secondary monitors (even in shell mode without Explorer).
+const HSHELL_FULLSCREEN_ENTER: usize = 0x0035;
+const HSHELL_FULLSCREEN_EXIT: usize = 0x0036;
+
+/// Pure filter for `"SHELLHOOK"` messages on the system window: wakes full-screen checking only on activation, destruction,
+/// or full-screen transitions (ignoring flashes, title redraws, and `HSHELL_GETMINRECT`).
+fn shellhook_may_toggle_fullscreen(code: usize) -> bool {
+    matches!(
+        code,
+        HSHELL_WINDOWDESTROYED
+            | HSHELL_WINDOWACTIVATED
+            | HSHELL_RUDEAPPACTIVATED
+            | HSHELL_FULLSCREEN_ENTER
+            | HSHELL_FULLSCREEN_EXIT
+    )
+}
+
+unsafe extern "system" fn on_fullscreen_event(
+    _hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+    _event: u32,
+    hwnd: windows::Win32::Foundation::HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if id_object != 0 || id_child != 0 || hwnd.is_invalid() {
+        return;
+    }
+    request_fullscreen_check();
+}
+
 fn run(ctx: Box<Ctx>, tx: std::sync::mpsc::Sender<Result<isize, String>>) {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DispatchMessageW, GetMessageW, MSG, RegisterClassExW, SetTimer, TranslateMessage, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        CreateWindowExW, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+        EVENT_SYSTEM_MOVESIZEEND, GetMessageW, MSG, RegisterClassExW, RegisterShellHookWindow, SetTimer, TranslateMessage,
+        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     };
     use windows::core::w;
+    let _ = shellhook_msg();
     unsafe {
         let hinst = match GetModuleHandleW(None) {
             Ok(h) => h,
@@ -1004,13 +1076,33 @@ fn run(ctx: Box<Ctx>, tx: std::sync::mpsc::Sender<Result<isize, String>>) {
                 return;
             }
         };
+        if RegisterShellHookWindow(hwnd).as_bool() {
+            (&mut *raw).shell_hooked = true;
+        }
         SetTimer(Some(hwnd), TIMER_POLL, POLL_MS, None);
         SYSTEM_WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
+        // Event-driven full-screen detection on this existing message loop (zero new threads, no `EVENT_OBJECT_LOCATIONCHANGE`
+        // so cursor/caret motion never wakes this thread): shell-hook full-screen notifications handle borderless F11/video
+        // resizes, while these low-frequency WinEvents cover focus switches, minimize/restore, and drag/snap resizes.
+        let fs_ranges = [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+        ];
+        let fs_hooks: Vec<_> = fs_ranges
+            .iter()
+            .map(|&(a, b)| SetWinEventHook(a, b, None, Some(on_fullscreen_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS))
+            .collect();
         let _ = tx.send(Ok(hwnd.0 as isize));
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+        for h in fs_hooks {
+            if !h.is_invalid() {
+                let _ = UnhookWinEvent(h);
+            }
         }
     }
 }
@@ -1018,7 +1110,7 @@ fn run(ctx: Box<Ctx>, tx: std::sync::mpsc::Sender<Result<isize, String>>) {
 unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u32, wp: windows::Win32::Foundation::WPARAM, lp: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::LRESULT;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, KillTimer, PostQuitMessage, SetTimer, SetWindowLongPtrW, WM_CLOSE, WM_DESTROY,
+        CREATESTRUCTW, DefWindowProcW, DeregisterShellHookWindow, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, KillTimer, PostQuitMessage, SetTimer, SetWindowLongPtrW, WM_CLOSE, WM_DESTROY,
         WM_DISPLAYCHANGE, WM_ENDSESSION, WM_NCCREATE, WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMECHANGE, WM_TIMER,
     };
     // WM_DWMCOLORIZATIONCOLORCHANGED
@@ -1043,6 +1135,10 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             // (the band is given back: want None)
             SYSTEM_WINDOW.store(0, Ordering::SeqCst);
+            FS_CHECK_QUEUED.store(false, Ordering::Release);
+            if ctx.shell_hooked {
+                let _ = DeregisterShellHookWindow(hwnd);
+            }
             ctx.band.apply(&mut RealBar::home(hwnd, DockEdge::Bottom), None, None);
             for mut o in std::mem::take(&mut ctx.others) {
                 let other = windows::Win32::Foundation::HWND(o.hwnd as *mut _);
@@ -1093,7 +1189,21 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
             watch_shell(ctx, Cause::Announced);
             return LRESULT(0);
         }
+        let sh = shellhook_msg();
+        if sh != 0 && msg == sh {
+            if shellhook_may_toggle_fullscreen(wp.0) {
+                request_fullscreen_check();
+            }
+            return LRESULT(0);
+        }
         match msg {
+            WM_CHECK_FULLSCREEN => {
+                FS_CHECK_QUEUED.store(false, Ordering::Release);
+                if !check_fullscreen(ctx) && WATCH_ALL.load(Ordering::Relaxed) {
+                    ctx.emit(SystemEvent::FullscreenHint);
+                }
+                LRESULT(0)
+            }
             WM_RESERVE => {
                 apply_reservation(hwnd, ctx);
                 // the host took or gave back the bottom edge (beside Explorer, or by itself with no shell: the own band): the islands are
@@ -1113,7 +1223,9 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
                         apply_reservation(hwnd, ctx);
                         schedule_layout(ctx);
                     }
-                    2 => check_fullscreen(ctx),
+                    2 => {
+                        let _ = check_fullscreen(ctx);
+                    }
                     _ => {}
                 }
                 LRESULT(0)
@@ -1168,7 +1280,7 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
                         apply_reservation(hwnd, ctx);
                     }
                     TIMER_POLL => {
-                        check_fullscreen(ctx);
+                        let _ = check_fullscreen(ctx);
                         ctx.ticks = ctx.ticks.wrapping_add(1);
                         // every 2 s: a DPI change does not always come with a message to a window that is not shown
                         if ctx.ticks.is_multiple_of(4) {
@@ -1219,11 +1331,13 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
     }
 }
 
-fn check_fullscreen(ctx: &mut Ctx) {
+fn check_fullscreen(ctx: &mut Ctx) -> bool {
     let now = super::fullscreen::on_primary();
     if ctx.fullscreen.swap(now, Ordering::Relaxed) != now {
         ctx.emit(SystemEvent::Fullscreen(now));
+        return true;
     }
+    false
 }
 
 #[cfg(test)]
@@ -1320,6 +1434,22 @@ mod tests {
     fn events_are_comparable_and_small() {
         assert_eq!(SystemEvent::Fullscreen(true), SystemEvent::Fullscreen(true));
         assert_ne!(SystemEvent::Fullscreen(true), SystemEvent::Fullscreen(false));
+        assert_eq!(SystemEvent::FullscreenHint, SystemEvent::FullscreenHint);
         assert!(size_of::<SystemEvent>() <= 2);
+    }
+
+    #[test]
+    fn shellhook_filter_wakes_only_on_fullscreen_and_activation_codes() {
+        assert!(shellhook_may_toggle_fullscreen(HSHELL_FULLSCREEN_ENTER));
+        assert!(shellhook_may_toggle_fullscreen(HSHELL_FULLSCREEN_EXIT));
+        assert!(shellhook_may_toggle_fullscreen(HSHELL_RUDEAPPACTIVATED));
+        assert!(shellhook_may_toggle_fullscreen(HSHELL_WINDOWACTIVATED));
+        assert!(shellhook_may_toggle_fullscreen(HSHELL_WINDOWDESTROYED));
+
+        // Noise codes (flash, redraw, getminrect, appcommand) never wake full-screen checks.
+        assert!(!shellhook_may_toggle_fullscreen(5)); // HSHELL_GETMINRECT
+        assert!(!shellhook_may_toggle_fullscreen(6)); // HSHELL_REDRAW
+        assert!(!shellhook_may_toggle_fullscreen(12)); // HSHELL_APPCOMMAND
+        assert!(!shellhook_may_toggle_fullscreen(0x8006)); // HSHELL_FLASH
     }
 }

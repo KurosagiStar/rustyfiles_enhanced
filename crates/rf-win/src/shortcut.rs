@@ -188,6 +188,12 @@ pub fn hotkey_text(hotkey: u16) -> String {
     rf_core::hotkey::text(hotkey)
 }
 
+pub fn is_access_denied(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<windows::core::Error>()
+        .is_some_and(|e| e.code() == windows::Win32::Foundation::E_ACCESSDENIED)
+        || format!("{err:#}").contains("0x80070005")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,5 +298,15 @@ mod tests {
         assert!(info.args.is_empty());
         assert!(same(&info.working_dir, &dir), "{:?} vs {:?}", info.working_dir, dir);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn access_denied_detection() {
+        let e = anyhow::Error::new(windows::core::Error::from(windows::Win32::Foundation::E_ACCESSDENIED));
+        assert!(is_access_denied(&e));
+        let txt = anyhow::anyhow!("IPersistFile::Save failed (0x80070005)");
+        assert!(is_access_denied(&txt));
+        let other = anyhow::anyhow!("not found");
+        assert!(!is_access_denied(&other));
     }
 }

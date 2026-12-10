@@ -151,6 +151,49 @@ pub fn fast_tree(root: &std::path::Path, cancel: &AtomicBool, progress: &rf_win:
     tree
 }
 
+/// Saves an all-users `.lnk` shortcut through the administrator helper when the switch is on.
+/// Asked only when `ON` is true; returns a user-facing error message when declined, off, or failed.
+pub fn save_shortcut(path: &std::path::Path, d: &rf_win::shortcut::Details) -> Result<(), String> {
+    if !ON.load(Ordering::Relaxed) {
+        return Err(t!("Bu kısayolu değiştirmek yönetici izni ister").to_string());
+    }
+    let req = rf_elevate::Request::Shortcut(rf_elevate::ShortcutSave {
+        path: path.to_string_lossy().into_owned(),
+        details: rf_elevate::ShortcutDetails {
+            target: d.target.clone(),
+            args: d.args.clone(),
+            working_dir: d.working_dir.clone(),
+            comment: d.comment.clone(),
+            show: d.show,
+            hotkey: d.hotkey,
+            icon: d.icon.clone(),
+            icon_index: d.icon_index,
+            run_as_admin: d.run_as_admin,
+        },
+    });
+    match rf_elevate::win::call(&req) {
+        Ok(ans) if ans == "ok" => {
+            // (the folder that holds it: `notify_updated` tells a folder's contents changed)
+            if let Some(dir) = path.parent() {
+                rf_win::shell::notify_updated(dir);
+            }
+            Ok(())
+        }
+        Ok(ans) if ans.starts_with("err ") => {
+            log::warn!("admin helper: shortcut save failed: {ans}");
+            Err(t!("Bu kısayolu değiştirmek yönetici izni ister").to_string())
+        }
+        Ok(other) => {
+            log::warn!("admin helper: shortcut save unexpected answer: {other}");
+            Err(t!("Bu kısayolu değiştirmek yönetici izni ister").to_string())
+        }
+        Err(e) => {
+            log::warn!("admin helper: shortcut save call failed: {e:?}");
+            Err(t!("Bu kısayolu değiştirmek yönetici izni ister").to_string())
+        }
+    }
+}
+
 /// Turns the switch: `on` is what the user asked for.
 pub fn toggle(on: bool, cx: &mut App) {
     if BUSY.swap(true, Ordering::Relaxed) {

@@ -116,6 +116,10 @@ pub fn has_caption(style: u32) -> bool {
 const WS_POPUP: u32 = 0x8000_0000;
 const WS_MAXIMIZE: u32 = 0x0100_0000;
 const WS_THICKFRAME: u32 = 0x0004_0000;
+const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
+const WS_EX_DLGMODALFRAME: u32 = 0x0000_0001;
+const WS_EX_TOOLWINDOW_BIT: u32 = 0x0000_0080;
+const WS_EX_APPWINDOW_BIT: u32 = 0x0004_0000;
 
 /// A maximised window with a sizing frame (see [`Foreground::maximized_frame`]).
 pub fn has_maximized_frame(style: u32) -> bool {
@@ -125,6 +129,52 @@ pub fn has_maximized_frame(style: u32) -> bool {
 /// A `WS_POPUP` window without a sizing frame (`WS_THICKFRAME`) (see [`Foreground::borderless_popup`]).
 pub fn is_borderless_popup(style: u32) -> bool {
     (style & WS_POPUP) != 0 && (style & WS_THICKFRAME) == 0
+}
+
+/// Whether a non-fullscreen window looks like an auxiliary dialog/popup/panel (settings, subtitle picker, context menu)
+/// rather than an independent top-level app window (such as a second browser window or another UWP app sharing
+/// `ApplicationFrameHost.exe`).
+pub fn is_auxiliary_window(class: &str, style: u32, ex_style: u32, has_owner: bool) -> bool {
+    if !has_owner && class.eq_ignore_ascii_case(UWP_FRAME_CLASS) {
+        return false;
+    }
+    if class == "#32770" {
+        return true;
+    }
+    if ex_style & (WS_EX_DLGMODALFRAME | WS_EX_TOOLWINDOW_BIT) != 0 {
+        return true;
+    }
+    if style & WS_POPUP != 0 {
+        return true;
+    }
+    if ex_style & WS_EX_APPWINDOW_BIT != 0 {
+        return false;
+    }
+    has_owner || (style & WS_MAXIMIZEBOX) == 0
+}
+
+/// Classification of one visible top-level window behind a foreground auxiliary popup on the same monitor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BehindWindow {
+    /// Same process and full-screen on this monitor.
+    SameAppFullscreen,
+    /// Same process, not full-screen (e.g. a parent dialog behind a nested font/file picker).
+    SameAppOther,
+    /// A window of a different process or the desktop covering the monitor: stops the search.
+    OtherBlocker,
+}
+
+/// Pure rule for walking windows directly behind an auxiliary popup of the same process: keeps full-screen
+/// active only when a full-screen window of the same app sits directly behind it with no foreign app in between.
+pub fn same_app_fullscreen_behind(behind: &[BehindWindow]) -> bool {
+    for &w in behind {
+        match w {
+            BehindWindow::SameAppFullscreen => return true,
+            BehindWindow::SameAppOther => continue,
+            BehindWindow::OtherBlocker => return false,
+        }
+    }
+    false
 }
 
 /// Reads window information for any given HWND. `None` when there is none or it cannot be measured.
@@ -188,7 +238,8 @@ pub fn on_monitor(monitor: Rect) -> bool {
     }
 
     // 1. Fast path: if the active foreground window covers this monitor and is full screen
-    let fg = foreground();
+    let fg_hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    let fg = window_info(fg_hwnd);
     if let Some(ref fg) = fg {
         if fg.rect.covers(&monitor) {
             return is_fullscreen(Some(fg), monitor);
@@ -196,13 +247,15 @@ pub fn on_monitor(monitor: Rect) -> bool {
     }
 
     // If the active foreground window is on this monitor and NOT full screen (and not our dock or desktop),
-    // then an ordinary window has active focus on this monitor, so it is not full screen.
+    // then an ordinary window has active focus on this monitor, so it is not full screen — unless it is a
+    // popup/dialog belonging to a full-screen window of the same app on this monitor (e.g. PotPlayer settings
+    // opened over a full-screen video). Unrelated apps brought over a game never match and show the dock.
     if let Some(ref fg) = fg {
         if !fg.shell && !fg.own && crate::dock::covered::meets(fg.rect, monitor) {
             let overlap_w = fg.rect.right.min(monitor.right) - fg.rect.left.max(monitor.left);
             let overlap_h = fg.rect.bottom.min(monitor.bottom) - fg.rect.top.max(monitor.top);
             if overlap_w > 16 && overlap_h > 16 {
-                return false;
+                return is_popup_of_fullscreen(fg_hwnd, monitor);
             }
         }
     }
@@ -224,6 +277,117 @@ pub fn on_monitor(monitor: Rect) -> bool {
 
     // 3. Bounded Z-order walk (at most 15 windows, early exit on first match on this monitor)
     topmost_on_monitor(monitor)
+}
+
+/// Whether `hwnd` is a dialog/popup belonging to a full-screen window of the same app on `monitor`:
+/// 1. Its Win32 `GW_OWNER` chain reaches a visible full-screen window on `monitor`, OR
+/// 2. It is an auxiliary popup/dialog (`is_auxiliary_window`) whose own process has a visible full-screen window
+///    directly behind it on `monitor` with no foreign application window in between.
+fn is_popup_of_fullscreen(hwnd: windows::Win32::Foundation::HWND, monitor: Rect) -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GW_HWNDNEXT, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    };
+
+    if hwnd.0.is_null() {
+        return false;
+    }
+
+    unsafe {
+        let is_cloaked = |h| {
+            let mut cloaked = 0u32;
+            DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4).is_ok() && cloaked != 0
+        };
+
+        // 1. Direct Win32 owner chain (e.g. Font picker -> Preferences -> Full-screen PotPlayer).
+        let mut cur = hwnd;
+        let mut has_owner = false;
+        for _ in 0..8 {
+            let Ok(owner) = GetWindow(cur, GW_OWNER) else { break };
+            if owner.0.is_null() || owner == cur {
+                break;
+            }
+            has_owner = true;
+            if IsWindowVisible(owner).as_bool() && !IsIconic(owner).as_bool() && !is_cloaked(owner)
+                && let Some(info) = window_info(owner)
+                && is_fullscreen(Some(&info), monitor)
+            {
+                return true;
+            }
+            cur = owner;
+        }
+
+        // 2. Unowned (or indirectly owned) auxiliary popup/dialog of the same process directly over its full-screen window.
+        let mut fg_pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut fg_pid));
+        let own_pid = GetCurrentProcessId();
+        if fg_pid == 0 || fg_pid == own_pid {
+            return false;
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let mut class = [0u16; 128];
+        let n = GetClassNameW(hwnd, &mut class);
+        let class = String::from_utf16_lossy(&class[..n.max(0) as usize]);
+        if !is_auxiliary_window(&class, style, ex_style, has_owner) {
+            return false;
+        }
+
+        let mut behind = Vec::with_capacity(8);
+        let mut next = hwnd;
+        for _ in 0..20 {
+            let Ok(h) = GetWindow(next, GW_HWNDNEXT) else { break };
+            if h.0.is_null() {
+                break;
+            }
+            next = h;
+            if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || is_cloaked(h) {
+                continue;
+            }
+            let mut r = RECT::default();
+            if GetWindowRect(h, &mut r).is_err() {
+                continue;
+            }
+            let w_rect = Rect::new(r.left, r.top, r.right, r.bottom);
+            let overlap_w = w_rect.right.min(monitor.right) - w_rect.left.max(monitor.left);
+            let overlap_h = w_rect.bottom.min(monitor.bottom) - w_rect.top.max(monitor.top);
+            if overlap_w <= 16 || overlap_h <= 16 {
+                continue;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == own_pid {
+                continue;
+            }
+            if pid == fg_pid {
+                if let Some(info) = window_info(h) && is_fullscreen(Some(&info), monitor) {
+                    behind.push(BehindWindow::SameAppFullscreen);
+                    break;
+                }
+                behind.push(BehindWindow::SameAppOther);
+                continue;
+            }
+            // Skip transient foreign overlays/tool windows; an ordinary foreign app window or desktop ends the search.
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+            let tool = ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0;
+            let owned = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid() && !o.0.is_null());
+            if let Some(info) = window_info(h) {
+                if info.shell {
+                    if info.rect.covers(&monitor) {
+                        behind.push(BehindWindow::OtherBlocker);
+                        break;
+                    }
+                } else if !tool && !owned {
+                    behind.push(BehindWindow::OtherBlocker);
+                    break;
+                }
+            }
+        }
+        same_app_fullscreen_behind(&behind)
+    }
 }
 
 fn topmost_on_monitor(monitor: Rect) -> bool {
@@ -273,7 +437,7 @@ fn topmost_on_monitor(monitor: Rect) -> bool {
                                     }
                                 } else {
                                     // Topmost application window on this monitor found!
-                                    return is_fullscreen(Some(&fg), monitor);
+                                    return is_fullscreen(Some(&fg), monitor) || is_popup_of_fullscreen(h, monitor);
                                 }
                             }
                         }
@@ -414,6 +578,37 @@ mod tests {
         use windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
         assert!(!crate::desktop::cover::is_marked_cover(0));
         assert!(!crate::desktop::cover::is_marked_cover(unsafe { GetDesktopWindow() }.0 as isize));
+    }
+
+    #[test]
+    fn auxiliary_window_distinguishes_popups_from_independent_app_windows() {
+        let normal_app = WS_CAPTION_BITS | WS_THICKFRAME | WS_MAXIMIZEBOX;
+        assert!(is_auxiliary_window("#32770", normal_app, 0, false), "standard Win32 dialog (e.g. Preferences / Open File)");
+        assert!(is_auxiliary_window("PotPlayer64", normal_app, WS_EX_DLGMODALFRAME, false), "modal dialog frame");
+        assert!(is_auxiliary_window("PotPlayer64", normal_app, WS_EX_TOOLWINDOW_BIT, false), "floating tool panel");
+        assert!(is_auxiliary_window("PotPlayer64", WS_POPUP, 0, false), "custom skin popup");
+        assert!(is_auxiliary_window("PotPlayer64", normal_app, 0, true), "owned resizable panel without WS_EX_APPWINDOW");
+        assert!(is_auxiliary_window("PotPlayer64", WS_CAPTION_BITS, 0, false), "non-maximizable unowned settings dialog");
+
+        assert!(!is_auxiliary_window("Chrome_WidgetWin_1", normal_app, 0, false), "independent second browser window");
+        assert!(!is_auxiliary_window("PotPlayer64", WS_CAPTION_BITS, WS_EX_APPWINDOW_BIT, false), "explicit taskbar app window");
+        assert!(!is_auxiliary_window("PotPlayer64", normal_app, WS_EX_APPWINDOW_BIT, true), "hidden-owner taskbar app window");
+        assert!(!is_auxiliary_window(UWP_FRAME_CLASS, WS_CAPTION_BITS, 0, false), "independent UWP app sharing ApplicationFrameHost PID");
+    }
+
+    #[test]
+    fn same_app_popup_keeps_fullscreen_only_when_same_app_fullscreen_is_directly_behind() {
+        assert!(same_app_fullscreen_behind(&[BehindWindow::SameAppFullscreen]));
+        assert!(
+            same_app_fullscreen_behind(&[BehindWindow::SameAppOther, BehindWindow::SameAppFullscreen]),
+            "nested dialog (e.g. Font picker -> Preferences -> fullscreen video)"
+        );
+        assert!(
+            !same_app_fullscreen_behind(&[BehindWindow::OtherBlocker, BehindWindow::SameAppFullscreen]),
+            "an unrelated app sits between this popup and the fullscreen window"
+        );
+        assert!(!same_app_fullscreen_behind(&[BehindWindow::SameAppOther, BehindWindow::OtherBlocker]));
+        assert!(!same_app_fullscreen_behind(&[]));
     }
 
     /// Read-only: the live read of the window in front is self-consistent (a rectangle that is not inverted, or no window at all).

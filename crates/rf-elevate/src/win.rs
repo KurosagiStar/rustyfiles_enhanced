@@ -229,7 +229,7 @@ impl Drop for Sd {
 fn read_line(h: HANDLE) -> Option<String> {
     let mut out = Vec::new();
     let mut b = [0u8; 512];
-    while out.len() < 4096 {
+    while out.len() < 65536 {
         let mut n = 0u32;
         unsafe { ReadFile(h, Some(&mut b), Some(&mut n), None) }.ok()?;
         if n == 0 {
@@ -350,6 +350,111 @@ fn serve_mft(pipe: HANDLE, letter: char) {
     }
 }
 
+fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+fn wide_str(s: &str) -> Vec<u16> {
+    wide(std::ffi::OsStr::new(s))
+}
+
+fn from_wide(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+fn allowed_shortcut_roots() -> Vec<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_CommonStartMenu, FOLDERID_PublicDesktop, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+
+    let mut roots = Vec::new();
+    for id in [FOLDERID_CommonStartMenu, FOLDERID_PublicDesktop] {
+        if let Ok(p) = unsafe { SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None) } {
+            let s = unsafe { p.to_string() }.ok();
+            unsafe { CoTaskMemFree(Some(p.0 as *const _)) };
+            if let Some(s) = s {
+                let raw = PathBuf::from(s);
+                roots.push(std::fs::canonicalize(&raw).unwrap_or(raw));
+            }
+        }
+    }
+    roots
+}
+
+fn save_shortcut_com(path: &Path, d: &crate::ShortcutDetails) -> windows::core::Result<()> {
+    use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, IPersistFile, STGM_READ};
+    use windows::Win32::UI::Shell::{IShellLinkDataList, IShellLinkW, ShellLink};
+    use windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD;
+    use windows::core::{Interface, PCWSTR};
+
+    const SLDF_RUNAS_USER: u32 = 0x2000;
+    const SLGP_RAWPATH: u32 = 0x4;
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        let file: IPersistFile = link.cast()?;
+        let w = wide(path.as_os_str());
+        file.Load(PCWSTR(w.as_ptr()), STGM_READ)?;
+
+        let mut buf = vec![0u16; 32768];
+        let mut fd = WIN32_FIND_DATAW::default();
+        let _ = link.GetPath(&mut buf, &mut fd, SLGP_RAWPATH);
+        if !d.target.is_empty() && from_wide(&buf) != d.target {
+            link.SetPath(PCWSTR(wide_str(&d.target).as_ptr()))?;
+        }
+        link.SetArguments(PCWSTR(wide_str(&d.args).as_ptr()))?;
+        link.SetWorkingDirectory(PCWSTR(wide_str(&d.working_dir).as_ptr()))?;
+        link.SetDescription(PCWSTR(wide_str(&d.comment).as_ptr()))?;
+        link.SetShowCmd(SHOW_WINDOW_CMD(d.show))?;
+        link.SetHotkey(d.hotkey)?;
+        link.SetIconLocation(PCWSTR(wide_str(&d.icon).as_ptr()), d.icon_index)?;
+        if let Ok(dl) = link.cast::<IShellLinkDataList>() {
+            let flags = dl.GetFlags()?;
+            // The pipe takes requests from any program of this user, so the elevated helper never makes a shortcut start as
+            // administrator when it did not before: that would let such a program have a shortcut of every user run elevated. It may
+            // keep the flag or take it off.
+            if d.run_as_admin && flags & SLDF_RUNAS_USER == 0 {
+                return Err(windows::core::Error::new(windows::Win32::Foundation::E_ACCESSDENIED, "run as administrator is not turned on through the helper"));
+            }
+            let want = if d.run_as_admin { flags | SLDF_RUNAS_USER } else { flags & !SLDF_RUNAS_USER };
+            if want != flags {
+                dl.SetFlags(want)?;
+            }
+        }
+        file.Save(PCWSTR(w.as_ptr()), true)?;
+    }
+    Ok(())
+}
+
+fn serve_shortcut(pipe: HANDLE, req: &crate::ShortcutSave) {
+    let raw = Path::new(&req.path);
+    let ok_meta = std::fs::symlink_metadata(raw).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink());
+    if !ok_meta {
+        write_line(pipe, "err not a regular file");
+        return;
+    }
+    let Ok(canon) = std::fs::canonicalize(raw) else {
+        write_line(pipe, "err path not found");
+        return;
+    };
+    if !crate::is_allowed_shortcut_path(&canon, &allowed_shortcut_roots()) {
+        write_line(pipe, "err path outside common Start Menu or Desktop");
+        return;
+    }
+    match save_shortcut_com(&canon, &req.details) {
+        Ok(()) => {
+            write_line(pipe, "ok");
+        }
+        Err(e) => {
+            let msg = format!("{e}").replace(['\r', '\n'], " ");
+            write_line(pipe, &format!("err {msg}"));
+        }
+    }
+}
+
 /// `serve`: what the task runs. Listens on the user's pipe, answers one request per connection, exits after a minute without one.
 /// The pipe is made as the first and only instance of its name: if another program holds the name already, the helper does not
 /// serve (and the app, which checks the other end, does not believe that program either).
@@ -405,6 +510,11 @@ pub fn serve() -> u32 {
             Some(Request::Mft(letter)) => {
                 busy.store(true, Ordering::Relaxed);
                 serve_mft(pipe, letter);
+                busy.store(false, Ordering::Relaxed);
+            }
+            Some(Request::Shortcut(ref req)) => {
+                busy.store(true, Ordering::Relaxed);
+                serve_shortcut(pipe, req);
                 busy.store(false, Ordering::Relaxed);
             }
             None => {
