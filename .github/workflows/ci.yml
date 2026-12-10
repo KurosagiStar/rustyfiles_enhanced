@@ -68,3 +68,16 @@ jobs:
             target/aarch64-pc-windows-msvc/release/rustyfiles_dialog.dll
             LICENSE
           if-no-files-found: error
+
+  check-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Check rf-linux
+        run: cargo check --locked -p rf-linux --target x86_64-unknown-linux-gnu
+      - name: Test rf-linux
+        run: cargo test --locked -p rf-linux --target x86_64-unknown-linux-gnu

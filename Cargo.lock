@@ -6944,6 +6944,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rf-linux"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs 6.0.0",
+ "image",
+ "libc",
+ "log",
+ "parking_lot",
+ "rf-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rf-nearby"
 version = "1.2.0"
 dependencies = [
