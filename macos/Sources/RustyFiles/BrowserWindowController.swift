@@ -278,6 +278,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
         window.delegate = self
         wire()
         NotificationCenter.default.addObserver(self, selector: #selector(settingsChanged(_:)), name: .rfSettingsChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(foldersChanged(_:)), name: .rfFoldersChanged, object: nil)
 
         tabs = [BrowserTab(url: url)]
         tab.selection = name.map { [$0] } ?? []
@@ -1364,6 +1365,21 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
             if let i = f.item(row: row), !i.isDir, i.modifiedMs >= since { return true }
         }
         return false
+    }
+
+    /// An in-app move, trash or undo changed these folders: every pane showing one lists it
+    /// again, as for a change its watch saw. A watch can miss such a change (on an SMB share,
+    /// for example).
+    @objc private func foldersChanged(_ note: Notification) {
+        guard let changed = note.object as? Set<String>, !changed.isEmpty else { return }
+        var shown: [URL] = []
+        for (t, _) in panes where t.url.isFileURL && !t.isPage && !shown.contains(t.url) {
+            if changed.contains(t.url.standardizedFileURL.path)
+                || changed.contains(t.url.resolvingSymlinksInPath().standardizedFileURL.path) {
+                shown.append(t.url)
+            }
+        }
+        for u in shown { folderChanged(u) }
     }
 
     /// A watched folder changed: every pane showing it lists it again in place.

@@ -38,6 +38,18 @@ enum FileOp: Sendable {
             return .group(inverses.reversed())
         }
     }
+
+    /// Folders whose listings change when this operation runs.
+    var affectedFolders: [URL] {
+        switch self {
+        case .moves(let pairs):
+            pairs.flatMap { [$0.from.deletingLastPathComponent(), $0.to.deletingLastPathComponent()] }
+        case .trash(let urls):
+            urls.map { $0.deletingLastPathComponent() }
+        case .group(let ops):
+            ops.flatMap(\.affectedFolders)
+        }
+    }
 }
 
 /// Undo and redo for the file operations of every window (⌘Z / ⇧⌘Z; the Windows app's
@@ -66,6 +78,7 @@ final class FileUndo: NSObject {
             // registered while undoing, this becomes the redo (and the other way round)
             manager.registerUndo(withTarget: self) { me in me.run(inverse, title: title) }
             manager.setActionName(title)
+            FileOps.notifyChanged(op.affectedFolders + inverse.affectedFolders)
         } catch {
             NSAlert(error: error).runModal()
         }
@@ -146,6 +159,19 @@ final class Transfer: @unchecked Sendable {
     private var done: UInt64 = 0
     private var total: UInt64 = 0
     private var lastReport = Date.distantPast
+    private var touched: [URL] = []
+
+    private func recordTouched(_ url: URL) {
+        lock.withLock { touched.append(url) }
+    }
+
+    private func takeTouched() -> [URL] {
+        lock.withLock {
+            let out = touched
+            touched = []
+            return out
+        }
+    }
 
     init(_ kind: Kind, _ sources: [URL], into dest: URL) {
         self.kind = kind
@@ -187,11 +213,13 @@ final class Transfer: @unchecked Sendable {
                         if let undo = outcome.undo {
                             FileUndo.shared.record(undo, title: self.kind == .copy ? String(localized: "Copy") : String(localized: "Move"))
                         }
+                        FileOps.notifyChanged(self.takeTouched())
                         finished(outcome.made)
                     case .failure(let e):
                         card.fail(e.localizedDescription)
                         Log.write(title + ": " + e.localizedDescription)
                         LongWork.finished(title, seconds: Date().timeIntervalSince(card.started), failed: e.localizedDescription)
+                        FileOps.notifyChanged(self.takeTouched())
                     }
                 }
             }
@@ -264,10 +292,16 @@ final class Transfer: @unchecked Sendable {
                 // what is replaced goes to the Trash, so the undo can bring it back
                 var out: NSURL?
                 try fm.trashItem(at: step.target, resultingItemURL: &out)
-                if let t = out as URL? { undo.append(.moves([(from: t, to: step.target)])); replaced.append(t) }
+                if let t = out as URL? {
+                    undo.append(.moves([(from: t, to: step.target)]))
+                    replaced.append(t)
+                    recordTouched(t.deletingLastPathComponent())
+                }
             }
             if sameVolume {
                 try fm.moveItem(at: step.source, to: step.target)
+                recordTouched(step.source.deletingLastPathComponent())
+                recordTouched(step.target.deletingLastPathComponent())
                 undo.append(.moves([(from: step.target, to: step.source)]))
                 done += 1
                 report(card)
@@ -279,12 +313,14 @@ final class Transfer: @unchecked Sendable {
                     try? fm.removeItem(at: step.target)
                     break
                 }
+                recordTouched(step.target.deletingLastPathComponent())
                 if kind == .move {
                     // (whatever "Check copies" says: the source goes only when every file of it is at the destination, its size the same)
                     guard Self.same(step.source, step.target, full: false) else {
                         throw FileOps.Failure(message: String(localized: "The copy of “\(step.source.lastPathComponent)” does not match the original."))
                     }
                     try fm.removeItem(at: step.source)
+                    recordTouched(step.source.deletingLastPathComponent())
                     undo.append(.moves([(from: step.target, to: step.source)]))
                 } else {
                     undo.append(.trash([step.target]))

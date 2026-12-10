@@ -203,6 +203,29 @@ impl LeftIsland {
             self.open_glass_menu(cx);
             return;
         }
+        if self.on_glass(at, cx) {
+            self.open_glass_menu(cx);
+        }
+    }
+
+    /// A left press at `at` (the window's logical px), the `clicks`-th press in a row: the second of a double click on the island's empty
+    /// glass shows the desktop (again: brings the windows back), as the dock's own menu says beside "Masaüstünü göster" - the gesture
+    /// lived only in the right island's strip, so this island's "Çift tık" promised something it never did (issue 1835).
+    fn left_down(&mut self, at: Point<Pixels>, clicks: usize, cx: &mut Context<Self>) {
+        // While the glass has grown into the Start panel this row is its bottom row, under the panel's own content: a press on its
+        // empty glass belongs to the panel, not to the dock.
+        if super::grow_host::island_fade(self.mon, Kind::Left, cx).is_some() {
+            return;
+        }
+        if clicks == 2 && self.on_glass(at, cx) {
+            crate::shell::keylayer::toggle_show_desktop();
+        }
+    }
+
+    /// Whether `at` (the window's logical px) is the island's empty glass: not the logo, the field, the weather or a pinned launcher,
+    /// whose boxes mirror the row below (`empty.rs::left_controls`; change one, change both). Both the right click that opens the dock's
+    /// menu and the left double click that shows the desktop ask this, so they agree on what "the glass" is.
+    fn on_glass(&self, at: Point<Pixels>, cx: &App) -> bool {
         let k = super::host::side_size_on(self.mon, cx);
         let [ml, mt, ..] = super::host::insets_on(self.mon, Kind::Left, cx).margins;
         let point = ((f32::from(at.x) - ml) / k, (f32::from(at.y) - mt) / k);
@@ -220,9 +243,7 @@ impl LeftIsland {
         } else {
             super::empty::left_controls_secondary(self.search)
         };
-        if super::empty::side_is_empty(self.wanted_length(cx), super::host::side_height_on(self.mon, cx), &controls, point) {
-            self.open_glass_menu(cx);
-        }
+        super::empty::side_is_empty(self.wanted_length(cx), super::host::side_height_on(self.mon, cx), &controls, point)
     }
 
     /// Tells the host the width the content needs now. Also while the Start panel is grown out of this island: the row stays as it is
@@ -599,6 +620,8 @@ impl Render for LeftIsland {
             // (the controls are told from the glass by their boxes, `empty.rs::left_controls`, which mirror the row below: padding,
             // logo, gap, field; change one, change both)
             .on_mouse_up(MouseButton::Right, cx.listener(|me, ev: &MouseUpEvent, _, cx| me.right_click(ev.position, ev.modifiers.shift, cx)))
+            // a double click on the same glass shows the desktop (again: brings the windows back), as the island's menu says
+            .on_mouse_down(MouseButton::Left, cx.listener(|me, ev: &MouseDownEvent, _, cx| me.left_down(ev.position, ev.click_count, cx)))
             .child(h_flex().size_full().when(!vertical, |d| d.px(px(plan::SIDE_PAD * k))).when(vertical, |d| d.flex_col().py(px(plan::SIDE_PAD * k))).items_center().when(show_logo, |d| d.child(logo)).children(search).children(weather).children(launchers))
     }
 }

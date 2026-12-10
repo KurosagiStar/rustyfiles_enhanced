@@ -2881,6 +2881,13 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         )),
         (ag(AppearanceGroup::Files), card(
             p,
+            L::CalendarClock,
+            t!("Son değişiklikler ısı haritası"),
+            Some(t!("Her öğenin kutusu ne kadar yakın zamanda değiştirildiğine göre hafifçe renklenir: en yeniler kırmızı, sonra turuncu, sarı, yeşil ve mavi; beş yıl ve daha eski olanlar mor. Sırala ve gruplandır menüsünden de açılıp kapatılır.")),
+            sw("heatmap", p, s.heatmap, |s, v| s.heatmap = v),
+        )),
+        (ag(AppearanceGroup::Files), card(
+            p,
             L::LayoutGrid,
             t!("Izgarada ad satırları"),
             Some(t!("Uzun adlar simgenin altında en çok bu kadar satıra yayılır")),
@@ -3152,7 +3159,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     let bars = s.sidebar_drive_bars;
     let free = s.sidebar_drive_free;
     let net_apart = s.sidebar_network_drives_apart;
-    let bin_in_list = s.sidebar_bin_in_list;
+    let recycle_place = s.sidebar_recycle_place;
     let (tree_on, tree_follow) = (s.sidebar_tree, s.sidebar_tree_follow);
     let pp = *p;
     v.push((ag(AppearanceGroup::Sidebar), expander(
@@ -3199,9 +3206,22 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     let on = shown("recycle");
                     move |_, cx| settings::update(cx, |s| show_section(s, "recycle", !on))
                 })),
-                sub(&pp, t!("Geri Dönüşüm Kutusu ve HyperDownload listede"), Some(t!("En altta, Ayarlar'ın üstünde durmak yerine Etiketler'in altında, listeyle birlikte kayar")), switch("sb-bin-in-list", &pp, bin_in_list, move |_, cx| {
-                    settings::update(cx, |s| s.sidebar_bin_in_list = !bin_in_list)
-                })),
+                sub(
+                    &pp,
+                    t!("Recycle Bin location"),
+                    Some(t!("At the bottom above Settings, in the list under Tags (with HyperDownload), or among pinned folders")),
+                    dropdown(
+                        "sb-recycle-place",
+                        &pp,
+                        recycle_place,
+                        vec![
+                            (settings::SidebarRecyclePlace::Bottom, t!("At the bottom").to_string()),
+                            (settings::SidebarRecyclePlace::List, t!("In the list").to_string()),
+                            (settings::SidebarRecyclePlace::Pinned, t!("In Pinned").to_string()),
+                        ],
+                        |s, v| s.sidebar_recycle_place = v,
+                    ),
+                ),
                 // the folder tree (crate::sidebar_tree)
                 sub(&pp, t!("Klasör ağacı"), Some(t!("Kenar çubuğunun altına, sürücüleri ve kullanıcı klasörünü açılıp kapanan bir ağaç olarak gösteren Klasörler bölümü ekler")), switch("sb-tree", &pp, tree_on, move |_, cx| {
                     settings::update(cx, |s| s.sidebar_tree = !tree_on)

@@ -608,6 +608,20 @@ impl MiddleIsland {
         self.frozen = self.bell_x.or(self.pointer_x).map(|x| (x, self.presence.value(now)));
     }
 
+    /// A left button went down at `at` (the window's logical px), the `clicks`-th press in a row: the second of a double click on the
+    /// empty glass shows the desktop (again: brings the windows back), as the dock's own menu says beside "Masaüstünü göster" - the
+    /// gesture lived only in the right island's strip, so this row's "Çift tık" promised something the middle island never did
+    /// (issue 1835). The icons stand still either way, so the magnified row is unchanged.
+    fn pressed_at(&mut self, at: Point<Pixels>, clicks: usize, cx: &mut Context<Self>) {
+        let at = if host::vertical(cx) { point(at.y, at.x) } else { at };
+        let k = host::size_on(self.mon, cx);
+        let point = (f32::from(at.x) / k, f32::from(at.y) / k);
+        if shows_desktop(clicks, self.last_glass, &self.last_icons, point) {
+            crate::shell::keylayer::toggle_show_desktop();
+        }
+        self.pressed();
+    }
+
     /// The left button came up at `at` (the window's logical px; also when that is outside the window, where the pointer was captured). An
     /// icon in the hand is first moved to where the button came up, so that a release well outside the dock (the moves out there are not
     /// delivered) puts it back instead of dropping it at the last place it was seen.
@@ -1743,7 +1757,7 @@ impl Render for MiddleIsland {
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(|me, _, _, cx| me.right_down(cx)))
                     .on_mouse_up(MouseButton::Right, cx.listener(|me, ev: &MouseUpEvent, _, cx| me.row_right_click(ev.position, ev.modifiers.shift, cx)))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|me, _, _, _| me.pressed()))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|me, ev: &MouseDownEvent, _, cx| me.pressed_at(ev.position, ev.click_count, cx)))
                     .on_mouse_up(MouseButton::Left, cx.listener(|me, ev: &MouseUpEvent, _, cx| me.released_at(ev.position, cx)))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(|me, ev: &MouseUpEvent, _, cx| me.released_at(ev.position, cx)))
                     .on_hover(cx.listener(|me, hovered: &bool, _, cx| {
@@ -1819,10 +1833,41 @@ fn take_idle_pins(items: &mut Vec<DockItem>) -> Vec<rf_win::dock::DockApp> {
     out
 }
 
+/// Whether a left press on the middle island is the show-desktop gesture: the *second* press of a double click, on the island's empty
+/// glass and on none of the icons or their marks (issue 1835). Kept apart from the press itself so a test can say what the gesture is
+/// without a window: one click never shows the desktop, and a double click on an icon belongs to the icon.
+fn shows_desktop(clicks: usize, glass: rf_win::dock::empty_spot::Box4, icons: &[super::empty::IconBox], point: (f32, f32)) -> bool {
+    clicks == 2 && super::empty::middle_is_empty(glass, icons, point)
+}
+
 #[cfg(test)]
 mod tests {
     use super::nth_app;
     use super::take_idle_pins;
+
+    #[test]
+    fn a_double_click_on_the_middle_islands_glass_shows_the_desktop() {
+        use super::super::empty::IconBox;
+        use super::shows_desktop;
+        // the island as it is drawn: 200 x 72 dock units with one icon standing on the baseline
+        let glass = [0.0, 0.0, 200.0, 72.0];
+        let icons = [IconBox {
+            ix: 0,
+            icon: [80.0, 10.0, 40.0, 40.0],
+            mark: [80.0, 50.0, 40.0, 6.0],
+        }];
+        let padding = (8.0, 36.0);
+        // the first press of a double click does nothing on its own, and one click never does
+        assert!(!shows_desktop(1, glass, &icons, padding));
+        // the second press of a double click, on the empty glass, shows the desktop (issue 1835: the row's menu promised it)
+        assert!(shows_desktop(2, glass, &icons, padding));
+        // the same double click on an icon is the icon's, and one on the mark under it is too
+        assert!(!shows_desktop(2, glass, &icons, (100.0, 30.0)));
+        assert!(!shows_desktop(2, glass, &icons, (100.0, 53.0)));
+        // and off the glass there is nothing to press: the rounded corner and beyond the edge are not the island
+        assert!(!shows_desktop(2, glass, &icons, (1.0, 1.0)));
+        assert!(!shows_desktop(2, glass, &icons, (205.0, 36.0)));
+    }
 
     #[test]
     fn the_pinned_apps_that_are_not_running_leave_for_the_left_island() {

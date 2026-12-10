@@ -1201,6 +1201,13 @@ impl FolderView {
                     Item::Separator,
                 ];
                 v.extend(order_items(&me, self.sort));
+                // the "Recent changes heatmap": every item's box tinted by how lately it changed (as One Commander has it); for
+                // every folder, as the alternating rows are
+                v.push(Item::Separator);
+                v.push(
+                    Item::action(t!("Son değişiklikler ısı haritası"), icon(L::CalendarClock), |_, cx| crate::settings::update(cx, |s| s.heatmap = !s.heatmap))
+                        .checked(cx.global::<crate::settings::Settings>().heatmap),
+                );
                 if !cx.global::<crate::settings::Settings>().sync_layout && matches!(self.location(), Location::Path(_) | Location::Shell { .. }) {
                     v.push(Item::Separator);
                     v.push(Item::action(t!("Tüm klasörler için varsayılan yap"), icon(L::CopyCheck), act(&me, |v, _, cx| v.make_layout_default(cx))));

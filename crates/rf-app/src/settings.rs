@@ -929,6 +929,12 @@ pub struct Settings {
     /// The user's own programs for kinds of files (Settings > File types; `rf_core::openrules`): the first program of a list opens
     /// such a file on a double click, all of them stand first under "Open with". Only rustyfiles follows them.
     pub open_rules: Vec<rf_core::openrules::OpenRule>,
+    /// Whether a file Windows opens in one of its own packaged apps (Photos, Media Player) goes to that app on its own, without its
+    /// folder (Settings › File types; issues 936 and 1449). Off: the app is told about the folder's other pictures, so Previous and
+    /// Next walk the folder as they do from Explorer, and Windows asks "Is this from a trusted source?" for every file that carries
+    /// a download mark, because that way of opening it ends before the app looks. On: the file goes to the app through the shell,
+    /// as "Open with" does, and Windows does not ask; Previous and Next stay inside that one picture.
+    pub open_packaged_alone: bool,
     /// Closing the last window keeps rustyfiles in the notification area (Files' "leave app
     /// running in the background"): the next window opens instantly. On for a new install since 2026-12-10 (a folder opened from
     /// scratch took several times as long, and the speed tests people ran showed that start); a settings file keeps its own value.
@@ -1103,6 +1109,11 @@ pub struct Settings {
     /// rows next to each other are told apart.
     #[serde(default)]
     pub alternating_rows: bool,
+    /// "Recent changes heatmap" (Sort and group menu, Settings → Appearance): every item's box is lightly tinted by how recently it
+    /// was modified or created, on One Commander's scale: red for what changed just now, through orange, yellow, green and blue, to
+    /// violet for five years ago, so what changed lately stands out. Off by default.
+    #[serde(default)]
+    pub heatmap: bool,
     /// Lines of a name under a tile in the grid (2 to 4; issue 452: two cut long names short). The row grows by a line each.
     pub tile_name_lines: u8,
     /// A line with the size under each tile's name in the grid (off; discussion 529: Cards show it, the grid did not). A folder's
@@ -1294,9 +1305,16 @@ pub struct Settings {
     /// HyperDownload's page opens in its own window, not in a tab (off; Discord, 2026-12-09: "opens hyperdownload in a separate window,
     /// which could then be enabled or disabled as needed").
     pub hd_own_window: bool,
-    /// HyperDownload and the Recycle Bin stand in the sidebar's list, under the tags, and scroll with it: where they were before
-    /// they moved to the bottom, above Settings (the user, 2026-12-08). Off: at the bottom.
+    /// Legacy switch migrated into `sidebar_recycle_place = "list"` on load; kept so older files still read cleanly.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sidebar_bin_in_list: bool,
+    /// Where the Recycle Bin sits in the sidebar: at the bottom above Settings, in the scrollable list under tags
+    /// (with HyperDownload), or among the pinned folders (PR 847).
+    #[serde(skip_serializing_if = "SidebarRecyclePlace::is_bottom")]
+    pub sidebar_recycle_place: SidebarRecyclePlace,
+    /// Position among pinned folders when `sidebar_recycle_place == Pinned`; absent means the bottom, including after HyperDownload.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recycle_pin_position: Option<usize>,
     /// A newer version of an installed add-on is installed by itself, once HyperDownload is not downloading anything (the user,
     /// 2026-12-08). Off: the status bar says it is there and one click installs it.
     pub addons_auto_update: bool,
@@ -1661,6 +1679,25 @@ pub enum FerryVisibility {
     Everyone,
 }
 
+/// Where the Recycle Bin sits in the sidebar (PR 847).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarRecyclePlace {
+    /// At the bottom of the sidebar, above Settings, staying put while the list scrolls.
+    #[default]
+    Bottom,
+    /// In the scrollable sidebar list, under the tags (HyperDownload moves there with it unless pinned).
+    List,
+    /// Among the pinned folders at the top of the sidebar, reorderable.
+    Pinned,
+}
+
+impl SidebarRecyclePlace {
+    fn is_bottom(&self) -> bool {
+        matches!(self, Self::Bottom)
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -1718,6 +1755,7 @@ impl Default for Settings {
             hidden_places: Vec::new(),
             accent_color: String::new(),
             open_rules: Vec::new(),
+            open_packaged_alone: false,
             run_in_background: true,
             show_perf_info: false,
             notify_long_ops: true,
@@ -1791,6 +1829,7 @@ impl Default for Settings {
             command_bar_height: 0,
             compact_items: false,
             alternating_rows: false,
+            heatmap: false,
             tile_name_lines: 2,
             tile_size_line: false,
             video_badge: true,
@@ -1881,6 +1920,8 @@ impl Default for Settings {
             hd_pinned_top: false,
             hd_own_window: false,
             sidebar_bin_in_list: false,
+            sidebar_recycle_place: SidebarRecyclePlace::Bottom,
+            recycle_pin_position: None,
             addons_auto_update: false,
             sidebar_drive_space: false,
             sidebar_drive_bars: true,
@@ -2370,6 +2411,13 @@ impl Settings {
             self.startup = StartupPref::NewTab;
             self.restore_session = true;
         }
+        // older files: "sidebar_bin_in_list = true" moves into the single placement choice (PR 847)
+        if self.sidebar_bin_in_list {
+            if self.sidebar_recycle_place == SidebarRecyclePlace::Bottom {
+                self.sidebar_recycle_place = SidebarRecyclePlace::List;
+            }
+            self.sidebar_bin_in_list = false;
+        }
         // "details" was the default before 0.3.3, so it says nothing about a choice: move it
         // once to "adaptive" (plain folders still open as details). Grid and columns stay.
         if !self.adaptive_offered {
@@ -2481,6 +2529,7 @@ impl Settings {
         crate::aliases::set(self.folder_aliases.clone());
         crate::quick_search::set_include_hidden(self.show_hidden);
         rf_win::openrules::set(self.open_rules.clone());
+        rf_win::openrules::set_open_alone(self.open_packaged_alone);
         rf_win::shell::set_terminal(&self.terminal_path, &self.terminal_profile);
         rf_win::git_program::set(&self.git_path);
         rf_win::drives::set_hidden(rf_win::drives::mask_of_letters(&self.hidden_drives));
@@ -2771,7 +2820,39 @@ mod tests {
         assert_eq!(s.default_view, super::DefaultView::Grid);
     }
 
-    use super::{Settings, ThemePref};
+    use super::{Settings, SidebarRecyclePlace, ThemePref};
+
+    #[test]
+    fn recycle_bin_placement_defaults_migrates_and_roundtrips() {
+        let old: Settings = Settings::parse_migrated("sidebar_hidden = [\"recycle\"]\n").unwrap();
+        assert_eq!(old.sidebar_recycle_place, SidebarRecyclePlace::Bottom);
+        assert!(!old.sidebar_bin_in_list);
+        assert_eq!(old.recycle_pin_position, None);
+        let text = toml::to_string(&old).unwrap();
+        assert!(!text.contains("sidebar_recycle_place"));
+        assert!(!text.contains("sidebar_bin_in_list"));
+
+        // Older settings with the former boolean migrate cleanly into List.
+        let migrated = Settings::parse_migrated("sidebar_bin_in_list = true\n").unwrap();
+        assert_eq!(migrated.sidebar_recycle_place, SidebarRecyclePlace::List);
+        assert!(!migrated.sidebar_bin_in_list);
+
+        // An explicit placement wins over a stale boolean left in the file.
+        let explicit = Settings::parse_migrated("sidebar_bin_in_list = true\nsidebar_recycle_place = \"pinned\"\n").unwrap();
+        assert_eq!(explicit.sidebar_recycle_place, SidebarRecyclePlace::Pinned);
+        assert!(!explicit.sidebar_bin_in_list);
+
+        // Pinned placement and custom order survive round-trip.
+        let chosen = Settings {
+            sidebar_recycle_place: SidebarRecyclePlace::Pinned,
+            recycle_pin_position: Some(2),
+            ..old
+        };
+        let back = Settings::parse_migrated(&toml::to_string(&chosen).unwrap()).unwrap();
+        assert_eq!(back.sidebar_recycle_place, SidebarRecyclePlace::Pinned);
+        assert_eq!(back.recycle_pin_position, Some(2));
+        assert_eq!(back.sidebar_hidden, vec!["recycle"]);
+    }
 
     #[test]
     fn extra_compact_sidebar_preserves_existing_density_choices() {

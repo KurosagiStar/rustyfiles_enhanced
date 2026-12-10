@@ -179,6 +179,9 @@ const FOLDER_CHECK_LIMIT: usize = 4096;
 /// [`ImageCache::folder_names_icon`]'s answers and the folders being read for it.
 static NAMES_ICON_DONE: OnceLock<Mutex<HashMap<(PathBuf, u32), bool>>> = OnceLock::new();
 static NAMES_ICON_BUSY: OnceLock<Mutex<HashSet<(PathBuf, u32)>>> = OnceLock::new();
+/// Cached per-generation check for whether a pinned/sidebar folder has a user-chosen `desktop.ini` icon.
+static CUSTOM_ICON_DONE: OnceLock<Mutex<HashMap<(PathBuf, u32), bool>>> = OnceLock::new();
+static CUSTOM_ICON_BUSY: OnceLock<Mutex<HashSet<(PathBuf, u32)>>> = OnceLock::new();
 
 fn remember_folder_check(key: FolderCheckKey, found: bool) {
     let map = FOLDER_CHECK_DONE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -559,37 +562,61 @@ impl ImageCache {
         PackPicture::Pending
     }
 
-    /// Whether the folder `path`'s `desktop.ini` names an icon (`IconResource` / `IconFile`: Downloads, Documents, a folder given a
-    /// picture under Properties > Customize). Read on a worker: `false` until it is known, and the cache notifies when it lands.
-    /// The folder tree draws Windows' picture only for such a folder (issue 225: `Program Files` is read-only, the mark of a
-    /// customised folder, but has no picture of its own, and stood in the tree with Windows 10's old folder among ours).
-    pub fn folder_names_icon(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+    fn cached_folder_flag(
+        &self,
+        done_cell: &'static OnceLock<Mutex<HashMap<(PathBuf, u32), bool>>>,
+        busy_cell: &'static OnceLock<Mutex<HashSet<(PathBuf, u32)>>>,
+        path: &Path,
+        cx: &mut Context<Self>,
+        check: impl FnOnce(&Path) -> bool + Send + 'static,
+    ) -> bool {
         let generation = FOLDER_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed);
         let key = (path.to_path_buf(), generation);
-        let done = NAMES_ICON_DONE.get_or_init(|| Mutex::new(HashMap::new()));
+        let done = done_cell.get_or_init(|| Mutex::new(HashMap::new()));
         if let Some(found) = done.lock().unwrap().get(&key) {
             return *found;
         }
-        let busy = NAMES_ICON_BUSY.get_or_init(|| Mutex::new(HashSet::new()));
+        let busy = busy_cell.get_or_init(|| Mutex::new(HashSet::new()));
         if busy.lock().unwrap().insert(key.clone()) {
             let folder = key.0.clone();
-            let task = cx.background_spawn(async move { rf_win::folder_custom::folder_icon_info(&folder).is_some() });
+            let task = cx.background_spawn(async move { check(&folder) });
             cx.spawn(async move |this, cx| {
                 let found = task.await;
                 let _ = this.update(cx, |_, cx| {
-                    let mut done = NAMES_ICON_DONE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+                    let mut done = done_cell.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
                     if done.len() >= FOLDER_CHECK_LIMIT {
                         done.clear();
                     }
                     done.insert(key.clone(), found);
                     drop(done);
-                    NAMES_ICON_BUSY.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap().remove(&key);
+                    busy_cell.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap().remove(&key);
                     cx.notify();
                 });
             })
             .detach();
         }
         false
+    }
+
+    /// Whether the folder `path`'s `desktop.ini` names an icon (`IconResource` / `IconFile`: Downloads, Documents, a folder given a
+    /// picture under Properties > Customize). Read on a worker: `false` until it is known, and the cache notifies when it lands.
+    /// The folder tree draws Windows' picture only for such a folder (issue 225: `Program Files` is read-only, the mark of a
+    /// customised folder, but has no picture of its own, and stood in the tree with Windows 10's old folder among ours).
+    pub fn folder_names_icon(&mut self, path: &Path, cx: &mut Context<Self>) -> bool {
+        self.cached_folder_flag(&NAMES_ICON_DONE, &NAMES_ICON_BUSY, path, cx, |folder| {
+            rf_win::folder_custom::folder_icon_info(folder).is_some()
+        })
+    }
+
+    /// Returns the custom `desktop.ini` icon for `path` (off-thread check, non-blocking) when `path` is marked as
+    /// customised and specifies a user-chosen icon rather than a stock Windows folder icon.
+    pub fn custom_folder_icon_ui(&mut self, path: &Path, px: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        if path.parent().is_none() {
+            return None;
+        }
+        self.cached_folder_flag(&CUSTOM_ICON_DONE, &CUSTOM_ICON_BUSY, path, cx, folder_has_custom_icon_on_disk)
+            .then(|| self.shell_icon_ui(&path.to_string_lossy(), px, cx))
+            .flatten()
     }
 
     /// `desktop.ini` is only read on a worker. Until it lands, prefer the pack: a real custom icon flips the row back
@@ -998,6 +1025,17 @@ pub(crate) fn folder_keeps_shell_icon(dir: &Path, e: &Entry) -> bool {
     folder_path_keeps_shell_icon(&dir.join(&*e.name), e.modified_ms, e.attrs)
 }
 
+fn folder_has_custom_icon_on_disk(path: &Path) -> bool {
+    #[cfg(target_os = "windows")]
+    let marked = std::fs::metadata(path).is_ok_and(|m| {
+        use std::os::windows::fs::MetadataExt;
+        folder_has_own_icon(m.file_attributes())
+    });
+    #[cfg(not(target_os = "windows"))]
+    let marked = false;
+    marked && rf_win::folder_custom::folder_icon_info(path).is_some_and(|info| folder_icon_is_real(&info, path))
+}
+
 pub(crate) fn folder_path_keeps_shell_icon(path: &Path, modified_ms: i64, attrs: u32) -> bool {
     if !folder_has_own_icon(attrs) {
         return false;
@@ -1199,5 +1237,34 @@ mod tests {
         refresh_folder_icons();
         assert!(!folder_keeps_shell_icon(&root, &e()), "F5/Properties rereads the ini");
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn custom_folder_icon_on_disk_respects_attributes_and_real_icons() {
+        let root = std::env::temp_dir().join(format!(
+            "rf-pinned-custom-icon-{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let custom = root.join("Custom");
+        let unmarked = root.join("Unmarked");
+        std::fs::create_dir_all(&custom).unwrap();
+        std::fs::create_dir_all(&unmarked).unwrap();
+        let icon = root.join("pin.ico");
+        std::fs::write(&icon, b"ico").unwrap();
+
+        rf_win::folder_custom::set_folder_icon(&custom, Some((&icon.to_string_lossy(), 0))).unwrap();
+        assert!(super::folder_has_custom_icon_on_disk(&custom));
+
+        // Unmarked folders (no READONLY/SYSTEM attribute) must not load desktop.ini icons.
+        std::fs::write(unmarked.join("desktop.ini"), format!("[.ShellClassInfo]\nIconResource={},0\n", icon.display())).unwrap();
+        assert!(!super::folder_has_custom_icon_on_disk(&unmarked));
+
+        // Stock localized Windows folder icons (e.g. Downloads/Documents) yield to Lucide defaults.
+        rf_win::folder_custom::set_folder_icon(&custom, Some((r"C:\Windows\System32\imageres.dll", -112))).unwrap();
+        assert!(!super::folder_has_custom_icon_on_disk(&custom));
+
+        let _ = rf_win::folder_custom::set_folder_icon(&custom, None);
+        assert!(!super::folder_has_custom_icon_on_disk(&custom));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

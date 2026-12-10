@@ -21,7 +21,7 @@ use gpui_kit::*;
 use serde::{Deserialize, Serialize};
 
 use crate::image_cache::ImageCache;
-use crate::settings::{Settings, WebSearch};
+use crate::settings::{BackdropPref, Settings, WebSearch};
 use crate::t;
 use crate::theme::{self, Palette};
 
@@ -1021,6 +1021,19 @@ pub fn close(cx: &mut App) {
     }
 }
 
+fn search_background(backdrop: BackdropPref, glassy: bool, opaque: bool) -> WindowBackgroundAppearance {
+    use WindowBackgroundAppearance::*;
+    if opaque {
+        return Opaque;
+    }
+    match backdrop {
+        BackdropPref::Acrylic => Blurred,
+        BackdropPref::MicaAlt => MicaAltBackdrop,
+        BackdropPref::Glass if glassy => Transparent,
+        BackdropPref::Mica | BackdropPref::Solid | BackdropPref::Glass => MicaBackdrop,
+    }
+}
+
 /// The hotkey: opens the window, or closes it when it is open.
 pub fn toggle(cx: &mut App) {
     if let Some(w) = host(cx).window {
@@ -1053,9 +1066,11 @@ pub fn toggle(cx: &mut App) {
         .map(|d| d.id());
     // automated UI tests: shown without taking the foreground from the user
     let test = std::env::var_os("RUSTYFILES_QUICK_SEARCH_NOACTIVATE").is_some();
-    // with HyperGlass as the app's backdrop the search is on the same glass; else Windows' acrylic as before
-    let glassy = crate::settings::glass_available()
-        && cx.try_global::<Settings>().is_some_and(|s| s.backdrop_in_use() == crate::settings::BackdropPref::Glass);
+    // Match the file manager's material and tint (issue 1796).
+    let backdrop = cx.try_global::<Settings>().map_or(BackdropPref::Mica, Settings::backdrop_in_use);
+    let black = theme::black_popups();
+    let glassy = backdrop == BackdropPref::Glass && crate::settings::glass_available() && !black;
+    let opaque = black || theme::cleartype_solid();
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size(px(WIDTH), px(64.))))),
         display_id,
@@ -1067,15 +1082,15 @@ pub fn toggle(cx: &mut App) {
         is_resizable: false,
         is_minimizable: false,
         // (opaque with "ClearType text" while the material is Solid; Windows rounds its corners)
-        window_background: if !glassy && crate::theme::cleartype_solid() { WindowBackgroundAppearance::Opaque } else { crate::theme::popup_material(glassy) },
+        window_background: theme::window_material(search_background(backdrop, glassy, opaque)),
         ..Default::default()
     };
     match cx.open_window(opts, move |window, cx| {
         let hwnd = crate::look::window::hwnd_of(window);
         rf_win::window::set_dark_mode(hwnd, Palette::for_window(window).dark);
-        if !glassy && (crate::theme::cleartype_solid() || crate::theme::black_popups()) {
+        if opaque {
             rf_win::window::set_rounded_no_border(hwnd);
-            if crate::theme::black_popups() {
+            if black {
                 // black on black needs an edge: the palette's border (white at 14%) over black
                 rf_win::window::set_border_color(hwnd, 0x0024_2424);
             }
@@ -1640,10 +1655,14 @@ impl Render for QuickSearch {
             self.scroll.scroll_to_item(selected_child);
         }
         // over glass a wash, or the plain fill until the glass runs (never a see-through window with nothing behind it)
-        let fill = self.glass.as_ref().map(|g| crate::glass_watch::panel_fill(p.dark, g.fallback())).or_else(|| crate::theme::popup_fill(&p)).or_else(|| crate::theme::cleartype_popup_fill(&p));
+        let mut tint = p.window_bg;
+        if !crate::settings::materials_available() || theme::cleartype_solid() || theme::black_popups() {
+            tint.a = 1.;
+        }
+        let fill = self.glass.as_ref().map_or(tint, |g| crate::glass_watch::panel_fill(p.dark, g.fallback()));
         v_flex()
             .size_full()
-            .when_some(fill, |d, f| d.bg(f))
+            .bg(fill)
             .text_color(p.text)
             .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
                 if this.dragging {
@@ -1758,6 +1777,20 @@ impl Render for QuickSearch {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_search_uses_the_file_managers_backdrop() {
+        use super::{BackdropPref, search_background};
+        use super::WindowBackgroundAppearance::*;
+
+        assert!(matches!(search_background(BackdropPref::Mica, false, false), MicaBackdrop));
+        assert!(matches!(search_background(BackdropPref::MicaAlt, false, false), MicaAltBackdrop));
+        assert!(matches!(search_background(BackdropPref::Acrylic, false, false), Blurred));
+        assert!(matches!(search_background(BackdropPref::Solid, false, false), MicaBackdrop));
+        assert!(matches!(search_background(BackdropPref::Solid, false, true), Opaque));
+        assert!(matches!(search_background(BackdropPref::Glass, true, false), Transparent));
+        assert!(matches!(search_background(BackdropPref::Glass, false, false), MicaBackdrop));
+    }
+
     // (not `super::*`: gpui's own `test` attribute would come with it)
     use super::{Bookmark, WebSearch, fold, parse_bookmarks, score, score_with, web_url};
 

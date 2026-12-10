@@ -540,6 +540,23 @@ impl Places {
         this
     }
 
+    /// Updates the cached Recycle Bin fullness and notifies sidebar observers only when it changed.
+    pub fn set_recycle_full(&mut self, full: bool, cx: &mut Context<Self>) {
+        if apply_recycle_full(&mut self.recycle_full, full) {
+            cx.notify();
+        }
+    }
+
+    /// Asks the shell once whether the Recycle Bin holds any items and updates [`Self::recycle_full`].
+    pub fn refresh_recycle_icon(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Ok((item_count, _)) = cx.background_spawn(async { rf_win::recycle::info() }).await {
+                let _ = this.update(cx, |places, cx| places.set_recycle_full(item_count > 0, cx));
+            }
+        })
+        .detach();
+    }
+
     pub fn set_recycle_icon_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
         if self.recycle_icon_hovered == hovered {
             return;
@@ -558,11 +575,7 @@ impl Places {
                         error_logged = false;
                         if this
                             .update(cx, |places, cx| {
-                                let full = item_count > 0;
-                                if places.recycle_full != Some(full) {
-                                    places.recycle_full = Some(full);
-                                    cx.notify();
-                                }
+                                places.set_recycle_full(item_count > 0, cx);
                             })
                             .is_err()
                         {
@@ -863,6 +876,19 @@ fn steady_devices(
     out
 }
 
+/// Maps cached Recycle Bin fullness to `shell_icon_state_ui`'s state slot (0 = shell live, 1 = empty, 2 = full).
+pub(crate) fn recycle_icon_state(recycle_full: Option<bool>) -> u8 {
+    recycle_full.map_or(0, |full| if full { 2 } else { 1 })
+}
+
+fn apply_recycle_full(current: &mut Option<bool>, full: bool) -> bool {
+    if *current == Some(full) {
+        return false;
+    }
+    *current = Some(full);
+    true
+}
+
 #[cfg(test)]
 mod steady_device_tests {
     use super::steady_devices;
@@ -891,5 +917,16 @@ mod steady_device_tests {
         // the third look in a row without it: gone
         shown = steady_devices(&shown, vec![dev("phone")], &mut misses, 3);
         assert_eq!(shown.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["phone"]);
+    }
+
+    #[test]
+    fn recycle_icon_state_tracks_transitions_from_full_to_empty() {
+        let mut full = None;
+        assert_eq!(super::recycle_icon_state(full), 0);
+        assert!(super::apply_recycle_full(&mut full, true));
+        assert_eq!(super::recycle_icon_state(full), 2);
+        assert!(!super::apply_recycle_full(&mut full, true));
+        assert!(super::apply_recycle_full(&mut full, false));
+        assert_eq!(super::recycle_icon_state(full), 1);
     }
 }

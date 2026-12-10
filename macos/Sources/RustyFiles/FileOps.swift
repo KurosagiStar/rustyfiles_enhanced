@@ -125,6 +125,19 @@ enum FileOps {
         try FileManager.default.moveItem(at: url, to: dest)
         return dest
     }
+
+    /// Tells open windows that these folders' contents changed, so inactive panes,
+    /// other windows and volumes without kqueue events refresh at once.
+    @MainActor
+    static func notifyChanged(_ folders: [URL]) {
+        var paths: Set<String> = []
+        for u in folders where u.isFileURL {
+            paths.insert(u.standardizedFileURL.path)
+            paths.insert(u.resolvingSymlinksInPath().standardizedFileURL.path)
+        }
+        guard !paths.isEmpty else { return }
+        NotificationCenter.default.post(name: .rfFoldersChanged, object: paths)
+    }
 }
 
 /// The clipboard for files. macOS has no "cut" for files, so a cut is remembered here along
@@ -133,6 +146,8 @@ extension Notification.Name {
     static let rfCutChanged = Notification.Name("rustyfiles.cutChanged")
     /// A folder's size was worked out; the object is its path.
     static let rfFolderSized = Notification.Name("rustyfiles.folderSized")
+    /// Folders whose contents changed through an in-app operation; the object is `Set<String>` of folder paths.
+    static let rfFoldersChanged = Notification.Name("rustyfiles.foldersChanged")
 }
 
 @MainActor

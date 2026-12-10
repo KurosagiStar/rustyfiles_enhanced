@@ -479,7 +479,10 @@ final class SidebarListView: HoverView {
             DispatchQueue.global(qos: .userInitiated).async {
                 let pairs = (try? FileOps.trash(urls)) ?? []
                 DispatchQueue.main.async {
-                    MainActor.assumeIsolated { FileUndo.shared.record(.moves(pairs), title: String(localized: "Move to Trash")) }
+                    MainActor.assumeIsolated {
+                        FileUndo.shared.record(.moves(pairs), title: String(localized: "Move to Trash"))
+                        FileOps.notifyChanged(pairs.flatMap { [$0.from.deletingLastPathComponent(), $0.to.deletingLastPathComponent()] })
+                    }
                 }
             }
             return true

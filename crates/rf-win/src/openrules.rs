@@ -3,11 +3,30 @@
 //! (never the UI thread: starting a program can take a moment).
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use rf_core::openrules::{self, OpenRule};
 
 static RULES: RwLock<Option<Arc<Vec<OpenRule>>>> = RwLock::new(None);
+
+/// Whether a file Windows opens in one of its own packaged apps (Photos, Media Player) goes to that app on its own, without its
+/// folder (settings `open_packaged_alone`; issues 936 and 1449). Off, the app is told about the folder's other files, so its
+/// Previous and Next walk the folder as they do when Explorer opens the file, and Windows asks "Is this from a trusted source?"
+/// for every file that carries a download mark. On, the file goes to the app through the shell, as "Open with" does, and the
+/// question is not asked.
+static OPEN_ALONE: AtomicBool = AtomicBool::new(false);
+
+/// Sets [`OPEN_ALONE`] from the settings, beside the lists (`rf_win::openrules::set`).
+pub fn set_open_alone(on: bool) {
+    OPEN_ALONE.store(on, Ordering::Relaxed);
+}
+
+/// Whether this file is one a packaged app walks the folder with, as the settings have it now (`neighbours`, issue 70). False for
+/// every other file, and for all of them when the settings ask for the file alone: those open through the shell.
+pub fn opens_with_its_folder(path: &Path) -> bool {
+    !OPEN_ALONE.load(Ordering::Relaxed) && crate::neighbours::opens_in_packaged_app(path)
+}
 
 /// The user's lists, as the settings have them now.
 pub fn set(rules: Vec<OpenRule>) {
@@ -55,7 +74,8 @@ pub fn open(path: &Path) -> anyhow::Result<Opened> {
 }
 
 /// [`open`], for a file shown in a folder sorted this way: a packaged app (Photos, Media Player) is told about the folder's other
-/// files in this order, so its Previous and Next walk the folder as the list does (`neighbours`, issue 70).
+/// files in this order, so its Previous and Next walk the folder as the list does (`neighbours`, issue 70), unless the settings ask
+/// for the file alone.
 pub fn open_in_order(path: &Path, key: rf_core::sort::SortKey, ascending: bool) -> anyhow::Result<Opened> {
     let Some(program) = default_for(path, &rules(), |p| p.is_dir()) else {
         // Direct shell open for instant image/media launch (skips --open-with-folder WinRT helper).
@@ -100,7 +120,7 @@ pub fn together_or_alone(files: Vec<std::path::PathBuf>, own: impl Fn(&Path) -> 
 /// the UI thread.
 pub fn open_many(files: Vec<std::path::PathBuf>) {
     let rules = rules();
-    let own = |f: &Path| default_for(f, &rules, |p| p.is_dir()).is_some() || crate::neighbours::opens_in_packaged_app(f);
+    let own = |f: &Path| default_for(f, &rules, |p| p.is_dir()).is_some() || opens_with_its_folder(f);
     let (together, alone) = together_or_alone(files, own);
     let together = if together.is_empty() {
         together
@@ -164,6 +184,18 @@ mod tests {
         let (together, alone) = together_or_alone(vec![p("a.mp3"), p("c.txt")], own);
         assert!(together.is_empty());
         assert_eq!(alone, [p("a.mp3"), p("c.txt")]);
+    }
+
+    /// Issues 936 and 1449: with "Windows' own apps open the one file, not its folder" on, no file is opened with its folder — the
+    /// app is given the file alone, as "Open with" gives it — and with it off the folder comes back.
+    #[test]
+    fn with_the_setting_on_no_file_is_opened_with_its_folder() {
+        use std::path::PathBuf;
+        let picture = PathBuf::from(r"C:\a\b.jpg");
+        set_open_alone(true);
+        assert!(!opens_with_its_folder(&picture), "the setting asks for the file alone");
+        set_open_alone(false);
+        assert_eq!(opens_with_its_folder(&picture), crate::neighbours::opens_in_packaged_app(&picture), "off, the folder comes back");
     }
 
     fn rule(exts: &[&str], programs: &[&str], double_click: bool) -> OpenRule {

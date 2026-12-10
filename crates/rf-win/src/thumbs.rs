@@ -193,7 +193,7 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
     // picture leaves it to the shell, as before. Only a folder the shell itself would read it for: a plain folder's picture fills the
     // one slot every plain folder shares, and a NAS's `#recycle` with the Recycle Bin in its desktop.ini gave all of them that icon
     // (issue 917).
-    if matches!(kind, Kind::Icon)
+    if matches!(kind, Kind::Icon | Kind::Thumbnail)
         && std::fs::metadata(path).is_ok_and(|m| folder_has_own_icon(std::os::windows::fs::MetadataExt::file_attributes(&m)))
         && let Some((file, index)) = crate::folder_custom::folder_icon(path)
     {
@@ -878,11 +878,13 @@ mod tests {
         let attrs_of = |p: &Path| unsafe { windows::Win32::Storage::FileSystem::GetFileAttributesW(windows::core::PCWSTR(crate::wide::wide(p).as_ptr())) };
         let (a_plain, a_own) = (attrs_of(&plain), attrs_of(&own));
         let (i_plain, i_own) = (get_image(&plain, 32, Kind::Icon).unwrap(), get_image(&own, 32, Kind::Icon).unwrap());
+        let (t_plain, t_own) = (get_image(&plain, 32, Kind::Thumbnail).unwrap(), get_image(&own, 32, Kind::Thumbnail).unwrap());
         // (the folder is read-only now: take the mark off so that the scratch folder can be removed)
         let _ = crate::folder_custom::set_folder_icon(&own, None);
         let _ = std::fs::remove_dir_all(&base);
         assert!(!folder_has_own_icon(a_plain) && folder_has_own_icon(a_own), "plain {a_plain:#x}, customised {a_own:#x}");
         assert!(i_plain.data != i_own.data, "the customised folder's picture is the plain folder's");
+        assert!(t_plain.data != t_own.data, "the customised folder's thumbnail must keep its custom icon");
     }
 
     /// A desktop.ini in a folder that is neither read-only nor a system folder is not read, as the shell does not read it: the

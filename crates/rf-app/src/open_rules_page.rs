@@ -10,7 +10,7 @@ use gpui_kit::*;
 use rf_core::openrules::{self, OpenRule};
 
 use crate::settings::{self, Settings};
-use crate::settings_view::{button, card_body, section, shell, switch};
+use crate::settings_view::{button, card, card_body, section, shell, switch};
 use crate::t;
 use crate::theme::{self, Palette};
 
@@ -146,6 +146,7 @@ fn delete_dialog(ix: usize, window: &mut Window, cx: &mut App) {
 /// the lists from the settings file as it is now, just before a file is opened. A small file read, on the thread that opens.
 pub(crate) fn follow_file() {
     if let Some(s) = Settings::load_readonly() {
+        rf_win::openrules::set_open_alone(s.open_packaged_alone);
         rf_win::openrules::set(s.open_rules);
     }
 }
@@ -270,6 +271,15 @@ pub fn page(p: &Palette, s: &Settings) -> Vec<AnyElement> {
             ))
             .into_any_element(),
     );
+    out.push(card(
+        p,
+        L::Image,
+        t!("Windows'un kendi uygulamaları klasörü değil, yalnızca dosyayı açsın"),
+        Some(t!("Fotoğraflar ve Medya Oynatıcı, açtığınız resmin yanında klasördeki diğer resimleri de gösterir; Önceki ve Sonraki, Explorer'dan açıldığı gibi klasörde gezinir. İndirilmiş bir resim için Windows'un \"Bu güvenilir bir kaynaktan mı?\" diye sormasının nedeni de budur: resmi açan süreç, uygulama bakmadan önce kapanır. Açıkken dosya uygulamaya tek başına gider, \"Birlikte aç\" gibi: soru sorulmaz, Önceki ve Sonraki de yalnızca o resimde kalır.")),
+        switch(("or-alone", 0usize), p, s.open_packaged_alone, |_, cx| {
+            settings::update(cx, |s| s.open_packaged_alone = !s.open_packaged_alone);
+        }),
+    ));
     if s.open_rules.is_empty() {
         out.push(
             shell(p)

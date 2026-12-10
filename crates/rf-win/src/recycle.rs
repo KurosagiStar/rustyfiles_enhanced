@@ -383,15 +383,22 @@ pub fn delete_by_keys(keys: &[String]) -> anyhow::Result<()> {
     // Through the shell's file engine, told not to ask: our own dialog has asked already. The bin's "delete" verb asked again in a
     // window of its own whatever the flags said (seen 2026-12-03: SEE_MASK_FLAG_NO_UI did not keep it away), with no owner, so it
     // could open behind rustyfiles and look like an empty, frozen dialog (issue 870). The engine's progress belongs to our window.
-    unsafe {
+    let aborted = unsafe {
         let root = Pidl(SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT.0 as u32, None)?);
         let children: Vec<*const ITEMIDLIST> = found.iter().map(|p| p.0 as *const _).collect();
         let items = SHCreateShellItemArray(Some(root.0), None, Some(&children))?;
         let op = crate::fileops::new_op(FOF_NOCONFIRMATION.0 | FOF_NOERRORUI.0)?;
         op.DeleteItems(&items)?;
         op.PerformOperations()?;
-        anyhow::ensure!(!op.GetAnyOperationsAborted()?.as_bool(), "the deletion was cancelled");
-    }
+        op.GetAnyOperationsAborted()?.as_bool()
+    };
+    finish_delete_items(aborted, crate::fastrecycle::notify_bin)
+}
+
+fn finish_delete_items(aborted: bool, notify: impl FnOnce()) -> anyhow::Result<()> {
+    // Deleting bin items through IFileOperation does not update the shell's Recycle Bin icon state on its own (issue 1844).
+    notify();
+    anyhow::ensure!(!aborted, "the deletion was cancelled");
     Ok(())
 }
 
@@ -603,5 +610,17 @@ mod tests {
         assert_eq!(e.downcast_ref::<NoShellEngine>().map(|n| n.op), Some(Op::RestoreFromBin));
         let e = with_no_shell(|| delete_by_keys(&["no-such-key".to_string()])).expect_err("refused");
         assert_eq!(e.downcast_ref::<NoShellEngine>().map(|n| n.op), Some(Op::DeleteFromBin));
+    }
+
+    #[test]
+    fn permanent_bin_delete_notifies_shell_icon_on_completion_or_partial_abort() {
+        let mut notified = false;
+        super::finish_delete_items(false, || notified = true).unwrap();
+        assert!(notified);
+
+        let mut aborted_notified = false;
+        let err = super::finish_delete_items(true, || aborted_notified = true).expect_err("aborted returns error");
+        assert!(err.to_string().contains("cancelled"));
+        assert!(aborted_notified);
     }
 }

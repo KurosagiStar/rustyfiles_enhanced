@@ -190,16 +190,20 @@ impl RecycleView {
         self.loading = true;
         let work = cx.background_spawn(async move {
             rf_win::shell::ensure_com();
-            rf_win::recycle::list().unwrap_or_default()
+            rf_win::recycle::list()
         });
         self._task = Some(cx.spawn(async move |this, cx| {
-            let items = work.await;
+            let listed = work.await;
             let _ = this.update(cx, |v, cx| {
-                v.items = items;
+                let full = listed.as_ref().ok().map(|items| !items.is_empty());
+                v.items = listed.unwrap_or_default();
                 v.rearrange(cx);
                 v.selected.clear();
                 v.loading = false;
                 v.busy = false;
+                if let Some(full) = full {
+                    crate::workspace::set_recycle_full(full, cx);
+                }
                 cx.notify();
             });
         }));
