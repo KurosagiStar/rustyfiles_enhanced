@@ -1614,9 +1614,13 @@ fn row_content(
         .into_any_element()
 }
 
-/// A tooltip in a menu: with compact menus its text is the menu's 12 px, not the tooltips' usual 14.
+/// A tooltip in a menu: with compact menus its text is the menu's 12 px, not the tooltips' usual 14. It folds inside the panel: a menu's
+/// window is the menu and nothing more, so a tip wider than the menu was cut off at the window's edge (issue 1878).
 fn menu_tooltip(tip: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
-    let tooltip = gpui_kit::component::tooltip::Tooltip::new(tip.into());
+    let tip = tip.into();
+    // (the panel's width less the tip's own margin and padding, and a little slack)
+    let room = px(menu_w() - 48.);
+    let tooltip = gpui_kit::component::tooltip::Tooltip::element(move |_, _| div().max_w(room).child(tip.clone()));
     if crate::settings::compact_menus() { tooltip.text_size(px(12.)).build(window, cx) } else { tooltip.build(window, cx) }
 }
 
