@@ -1,3 +1,30 @@
+<h1 align="center">rustyfiles_enhanced</h1>
+
+<p align="center">
+  <b>A fork of <a href="https://github.com/gelenmedya/rustyfiles">rustyfiles</a> focused on matching the native Windows 11 File Explorer look and layout — while keeping Rust's speed and adding quality-of-life fixes.</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/KurosagiStar/rustyfiles_enhanced/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/KurosagiStar/rustyfiles_enhanced?label=download&labelColor=232326&color=ff6a1a"></a>
+  <img alt="Windows 11, x64 and ARM64" src="https://img.shields.io/badge/Windows_11-x64_%7C_ARM64-3d3d44?labelColor=232326">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-3d3d44?labelColor=232326"></a>
+</p>
+
+<img alt="rustyfiles_enhanced: Windows 11 File Explorer layout with native system icons, collapsible This PC, and full-width command bar" src="docs/screenshot-enhanced.png" width="100%">
+
+## What's different in this fork
+
+The goal of **rustyfiles_enhanced** is to feel immediately familiar to Windows 11 File Explorer users out of the box, without sacrificing rustyfiles' speed and features:
+
+- **Native Windows 11 layout:** Full-width command bar above the sidebar and content (staying visible on Home with non-applicable actions disabled), Explorer button order (`New | Cut..Delete | Sort, View, ... | Filter, Preview`), labeled `Sort`, `View`, and `Filter` buttons, and quick **Details / Grid** toggles in the bottom-right status bar.
+- **Native Windows 11 sidebar:** Collapsible **This PC** (`Este equipo`) with drives nested underneath, pinned folders aligned with drives, full-width selection highlights, real Windows 11 **Home** icon, and a dedicated **Drives** display section in Settings → Appearance → Sidebar.
+- **Compact Windows 11 View menu & dark menus:** Compact **View** menu with all 4 icon sizes (Extra large, Large, Medium, Small), views, panes, and **Show >** submenu; accent-colored checkmarks (`[✓] [icon] [label]`); and darker dark-mode context menus (`#1C1C1C` / `#202020`) matching the window surface.
+- **System icons by default:** Windows system icons enabled out of the box for sidebar, toolbar, menus, tabs, This PC, and **New → Folder** — with automatic refresh when default app associations change (filtered by `UserChoice`, zero flicker on right-click).
+- **Speed & stability fixes:** Instant direct image opening (`ShellExecuteExW`, skipping the `--open-with-folder` WinRT helper), native `.iso` mounting, respect for default archive apps (7-Zip/WinRAR), automatic search refresh after deletions, marquee selection painted above icons, blank optical disc handling, and portable DirectLook config save fallback.
+- **Synced with upstream:** Regularly merged with `gelenmedya/rustyfiles` (includes `Win+R`, OCR capture, pane/text comparison, shell folder sort/filter, live wallpaper, and security fixes), with auto-updates pointing to this fork's releases.
+
+---
+
 <p align="center">
   <b>English</b> ·
   <a href="README.zh-CN.md">简体中文</a> ·
