@@ -4616,8 +4616,8 @@ impl Workspace {
         let preview_open = self.preview_open && !self.preview_no_room;
         let windows_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
         let command_width = if windows_theme && self.viewport_w >= 1200. { px(46.) } else { px(36.) };
-        let sort_label = (windows_theme && self.viewport_w >= 1200.).then(|| crate::i18n::tx("Sırala", "Sort"));
-        let view_label = (windows_theme && self.viewport_w >= 1200.).then(|| crate::i18n::tx("Görünüm", "View"));
+        let sort_label = (self.viewport_w >= 960.).then(|| crate::i18n::t("Sırala"));
+        let view_label = (self.viewport_w >= 960.).then(|| crate::i18n::t("Görünüm"));
         let filter_on = self.filter_bar;
         let paste_ok = (in_folder || in_shell) && rf_win::clipboard::can_paste();
         // (Settings > Appearance > Toolbar buttons: the pictures' size, issue 248)
@@ -4682,7 +4682,7 @@ impl Workspace {
                 .aria_label(accessible_name(crate::i18n::t(tip)))
                 .h(px(theme::command_button_px()))
                 .px_2()
-                .gap_1()
+                .gap(px(6.))
                 .flex_shrink_0()
                 .items_center()
                 .rounded(theme::RADIUS_SM)
@@ -4988,17 +4988,20 @@ impl Workspace {
                     .aria_label(t!("Filtrele"))
                     .aria_toggled(if filter_on { Toggled::True } else { Toggled::False })
                     .h(px(theme::command_button_px()))
-                    .w(command_width)
+                    .when(self.viewport_w >= 960., |d| d.px_2().gap(px(6.)))
+                    .when(self.viewport_w < 960., |d| d.w(command_width))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded(theme::RADIUS_SM)
+                    .text_sm()
                     .tooltip(|w, cx| crate::preview::clear_of_preview(gpui_kit::component::tooltip::Tooltip::new(t!("Filtrele")).build(w, cx), cx))
                     .when(filter_on, |d| d.bg(p.selection).text_color(p.accent))
                     .when(!filter_on, |d| d.hover(|s| s.bg(p.hover)))
                     .when(in_folder, |d| d.on_click(cx.listener(|this, _, window, cx| this.toggle_filter_bar(window, cx))))
                     .when(!in_folder, |d| d.text_color(p.text_tertiary))
                     .child(div().flex().when(accent_icons, |d| d.text_color(p.accent)).child(toolbar_icon(L::ListFilter)))
+                    .when(self.viewport_w >= 960., |d| d.child(div().whitespace_nowrap().child(t!("Filtrele"))))
                         .into_any_element()}),
                         "sort" | "view" => None,
                         // (the line before it stays with it, wherever it stands)
