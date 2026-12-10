@@ -454,6 +454,13 @@ fn breakable(s: &str) -> String {
     s.replace('\\', "\\\u{200B}")
 }
 
+/// What [`breakable`] made, without its breaking points: a row's copy button hands the clipboard what it shows, and a folder path
+/// pasted into a terminal carried the zero width spaces, so `cd` found no such folder (issue 1879). Only a space right after a
+/// backslash is taken out, so text that is not a path is copied as it reads.
+fn unbreakable(s: &str) -> String {
+    s.replace("\\\u{200B}", "\\")
+}
+
 impl PropsView {
     fn new(paths: Vec<PathBuf>, images: Entity<ImageCache>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&images, |_, _, cx| cx.notify()).detach();
@@ -2105,7 +2112,7 @@ fn value_cell(p: &Palette, group: SharedString, v: String) -> AnyElement {
                     .group_hover(group, |s| s.visible())
                     .hover(|s| s.bg(p.hover))
                     .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new(t!("Kopyala")).build(w, cx))
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone())))
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(unbreakable(&copy))))
                     .child(Icon::new(L::Copy).size(px(13.))),
             )
         })
@@ -2430,7 +2437,22 @@ impl Render for PropsView {
 
 #[cfg(test)]
 mod tests {
-    use super::{ARCHIVE, AtomicBool, NOT_INDEXED, Path, READONLY, attrs_from, is_pe, is_root, merge_attrs, signable, title_bar_content_width, walk};
+    use super::{
+        ARCHIVE, AtomicBool, NOT_INDEXED, Path, READONLY, attrs_from, breakable, is_pe, is_root, merge_attrs, signable, title_bar_content_width, unbreakable,
+        walk,
+    };
+
+    #[test]
+    fn a_copied_location_keeps_the_text_a_terminal_can_open() {
+        // (issue 1879: the row's copy button handed cmd the zero width spaces that let the path wrap)
+        let dir = r"C:\Users\Ornek\Music";
+        assert!(breakable(dir).contains('\u{200B}'));
+        assert_eq!(unbreakable(&breakable(dir)), dir);
+        // a row that was never made breakable is copied as it reads, and a name's own zero width space is not mistaken for one
+        assert_eq!(unbreakable("3,53 MB (3.699.550 bayt)"), "3,53 MB (3.699.550 bayt)");
+        assert_eq!(unbreakable(&breakable("a\u{200B}b.txt")), "a\u{200B}b.txt");
+        assert_eq!(unbreakable(r"C:\a\ b"), r"C:\a\ b");
+    }
 
     #[test]
     fn title_bar_content_leaves_room_for_window_controls() {
