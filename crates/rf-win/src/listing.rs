@@ -73,6 +73,9 @@ pub fn list_dir(
             let err = unsafe { GetLastError() };
             return Err(match err {
                 ERROR_FILE_NOT_FOUND => return Ok(0), // empty root
+                // Issue #1834: blank optical disc (CD/DVD) returns ERROR_INVALID_FUNCTION (1) on root listing;
+                // treat as empty instead of failing with "List error (code 1)".
+                e if e.0 == 1 && dir.parent().is_none() => return Ok(0),
                 ERROR_PATH_NOT_FOUND => ListError::NotFound,
                 ERROR_ACCESS_DENIED => ListError::AccessDenied,
                 // ERROR_INVALID_NAME / ERROR_DIRECTORY / ERROR_BAD_PATHNAME

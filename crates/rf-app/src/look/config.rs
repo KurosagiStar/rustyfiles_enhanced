@@ -137,8 +137,15 @@ impl LookSettings {
             let _ = std::fs::create_dir_all(dir);
         }
         let tmp = p.with_extension(format!("toml.{}.{}.tmp", std::process::id(), *n));
-        if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, p).is_err() {
-            let _ = std::fs::remove_file(&tmp);
+        if std::fs::write(&tmp, &text).is_ok() {
+            if std::fs::rename(&tmp, p).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                // Issue #1857: if rename is blocked (e.g. portable folder or concurrent reader),
+                // fall back to writing directly so DirectLook settings changes are not silently lost.
+                let _ = std::fs::write(p, &text);
+            }
+        } else {
+            let _ = std::fs::write(p, &text);
         }
     }
 }
