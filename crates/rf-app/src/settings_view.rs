@@ -3116,15 +3116,6 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     let on = shown("drives");
                     move |_, cx| settings::update(cx, |s| show_section(s, "drives", !on))
                 })),
-                sub(&pp, t!("Sürücülerin doluluk çubuğu"), Some(t!("Her sürücünün adının altında ne kadarının dolu olduğunu gösteren ince çubuk")), switch("sb-drive-bars", &pp, bars, move |_, cx| {
-                    settings::update(cx, |s| s.sidebar_drive_bars = !bars)
-                })),
-                sub(&pp, t!("Sürücülerin doluluğunu sayıyla göster"), Some(t!("Her sürücünün çubuğunun altında kullanılan ve toplam alan")), switch("sb-drive-space", &pp, space, move |_, cx| {
-                    settings::update(cx, |s| s.sidebar_drive_space = !space)
-                })),
-                sub(&pp, t!("Boş alanı göster"), Some(t!("Sayılar kullanılan yerine boş alanı ve toplamı söyler")), switch("sb-drive-free", &pp, free, move |_, cx| {
-                    settings::update(cx, |s| s.sidebar_drive_free = !free)
-                })),
                 sub(&pp, t!("Bulut ve Linux"), None, switch("sb-cloud", &pp, shown("cloud"), {
                     let on = shown("cloud");
                     move |_, cx| settings::update(cx, |s| show_section(s, "cloud", !on))
@@ -3157,6 +3148,29 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 })),
                 sub(&pp, t!("Açık klasörü izle"), Some(t!("Gezindikçe ağaç, açık klasöre giden dalı açar, klasörü seçili gösterir ve görünür yere kaydırır")), switch("sb-tree-follow", &pp, tree_follow, move |_, cx| {
                     settings::update(cx, |s| s.sidebar_tree_follow = !tree_follow)
+                })),
+            ]
+        },
+        cx,
+    )));
+    let pp_drives = *p;
+    v.push((ag(AppearanceGroup::Sidebar), expander(
+        "sb-drive-display",
+        p,
+        L::HardDrive,
+        t!("Sürücüler"),
+        Some(t!("Kenar çubuğu")),
+        None,
+        move || {
+            vec![
+                sub(&pp_drives, t!("Sürücülerin doluluk çubuğu"), Some(t!("Her sürücünün adının altında ne kadarının dolu olduğunu gösteren ince çubuk")), switch("sb-drive-bars", &pp_drives, bars, move |_, cx| {
+                    settings::update(cx, |s| s.sidebar_drive_bars = !bars)
+                })),
+                sub(&pp_drives, t!("Sürücülerin doluluğunu sayıyla göster"), Some(t!("Her sürücünün çubuğunun altında kullanılan ve toplam alan")), switch("sb-drive-space", &pp_drives, space, move |_, cx| {
+                    settings::update(cx, |s| s.sidebar_drive_space = !space)
+                })),
+                sub(&pp_drives, t!("Boş alanı göster"), Some(t!("Sayılar kullanılan yerine boş alanı ve toplamı söyler")), switch("sb-drive-free", &pp_drives, free, move |_, cx| {
+                    settings::update(cx, |s| s.sidebar_drive_free = !free)
                 })),
             ]
         },
