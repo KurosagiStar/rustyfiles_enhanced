@@ -36,6 +36,8 @@ pub struct ItemCtx {
     pub bin_full: bool,
     /// The bin on screen is the user's real one seen from a scratch desktop: it may not be emptied from there (`policy::empty_bin`).
     pub bin_locked: bool,
+    /// Every selected Public Desktop item may be deleted by the user's Windows token without elevation.
+    pub public_deletable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,10 +121,17 @@ pub struct Quick {
 }
 
 pub fn item_quick(sel: &[Kind], ctx: ItemCtx) -> Quick {
-    // only the user's own files change: not the Public Desktop's (administrator rights) and not a system icon
+    // cut and rename only touch the user's own files; delete also allows Public Desktop items
+    // when the user's token holds Windows delete access on them.
     let own = !sel.is_empty() && sel.iter().all(|k| matches!(k, Kind::File { origin: Origin::User, .. }));
     let can_change = own && !ctx.read_only;
-    Quick { cut: can_change, copy: sel.iter().any(|k| !k.is_virtual()), rename: can_change && sel.len() == 1, delete: can_change }
+    let deletable = !sel.is_empty()
+        && sel.iter().all(|k| match k {
+            Kind::File { origin: Origin::User, .. } => true,
+            Kind::File { origin: Origin::Public, .. } => ctx.public_deletable,
+            _ => false,
+        });
+    Quick { cut: can_change, copy: sel.iter().any(|k| !k.is_virtual()), rename: can_change && sel.len() == 1, delete: deletable && !ctx.read_only }
 }
 
 // ---------------------------------------------------------------- the empty desktop
@@ -300,7 +309,7 @@ mod tests {
     fn cmds(rows: &[Row<ItemCmd>]) -> Vec<(ItemCmd, bool)> {
         rows.iter().filter_map(|r| if let Row::Cmd(c, e) = r { Some((*c, *e)) } else { None }).collect()
     }
-    const RW: ItemCtx = ItemCtx { read_only: false, bin_full: true, bin_locked: false };
+    const RW: ItemCtx = ItemCtx { read_only: false, bin_full: true, bin_locked: false, public_deletable: false };
 
     #[test]
     fn a_file_has_open_open_with_shortcut_path_and_properties() {
@@ -331,7 +340,7 @@ mod tests {
 
     #[test]
     fn the_read_only_preview_makes_no_shortcut_but_still_opens_and_shows_properties() {
-        let m = cmds(&item_menu(&[file()], ItemCtx { read_only: true, bin_full: false, bin_locked: false }));
+        let m = cmds(&item_menu(&[file()], ItemCtx { read_only: true, bin_full: false, bin_locked: false, public_deletable: false }));
         assert!(m.contains(&(CreateShortcut, false)));
         assert!(m.contains(&(Open, true)) && m.contains(&(Properties, true)));
     }
@@ -346,13 +355,13 @@ mod tests {
         let m = item_menu(&[v(VirtualKind::RecycleBin)], RW);
         assert_eq!(m, [Row::Cmd(Open, true), Row::Cmd(EmptyBin, true), Row::Sep, Row::Cmd(Properties, true), Row::Sep, Row::More]);
         // an empty bin has nothing to empty, and the protected preview does not empty it
-        assert!(cmds(&item_menu(&[v(VirtualKind::RecycleBin)], ItemCtx { read_only: false, bin_full: false, bin_locked: false })).contains(&(EmptyBin, false)));
-        assert!(cmds(&item_menu(&[v(VirtualKind::RecycleBin)], ItemCtx { read_only: true, bin_full: true, bin_locked: false })).contains(&(EmptyBin, false)));
+        assert!(cmds(&item_menu(&[v(VirtualKind::RecycleBin)], ItemCtx { read_only: false, bin_full: false, bin_locked: false, public_deletable: false })).contains(&(EmptyBin, false)));
+        assert!(cmds(&item_menu(&[v(VirtualKind::RecycleBin)], ItemCtx { read_only: true, bin_full: true, bin_locked: false, public_deletable: false })).contains(&(EmptyBin, false)));
     }
 
     #[test]
     fn a_scratch_desktops_bin_is_the_real_one_and_cannot_be_emptied_from_there() {
-        let scratch = ItemCtx { read_only: false, bin_full: true, bin_locked: true };
+        let scratch = ItemCtx { read_only: false, bin_full: true, bin_locked: true, public_deletable: false };
         let m = cmds(&item_menu(&[v(VirtualKind::RecycleBin)], scratch));
         assert!(m.contains(&(EmptyBin, false)), "shown dimmed, not usable");
         // everything else of the bin's menu still works there
@@ -404,7 +413,7 @@ mod tests {
             vec![v(VirtualKind::Network), v(VirtualKind::UserFiles)],
         ];
         for sel in sels {
-            for ctx in [RW, ItemCtx { read_only: true, bin_full: false, bin_locked: false }] {
+            for ctx in [RW, ItemCtx { read_only: true, bin_full: false, bin_locked: false, public_deletable: false }] {
                 let m = item_menu(&sel, ctx);
                 assert!(matches!(m.first(), Some(Row::Cmd(Open, true))), "{sel:?}");
                 assert_eq!(m.last(), Some(&Row::More));
@@ -416,15 +425,21 @@ mod tests {
 
     #[test]
     fn the_quick_buttons_follow_who_owns_the_item() {
-        let q = |sel: &[Kind], ro: bool| item_quick(sel, ItemCtx { read_only: ro, bin_full: false, bin_locked: false });
+        let q = |sel: &[Kind], ro: bool| item_quick(sel, ItemCtx { read_only: ro, ..Default::default() });
         assert_eq!(q(&[file()], false), Quick { cut: true, copy: true, rename: true, delete: true });
         assert_eq!(q(&[file(), dir()], false), Quick { cut: true, copy: true, rename: false, delete: true }, "rename is for one");
-        assert_eq!(q(&[public()], false), Quick { cut: false, copy: true, rename: false, delete: false }, "the Public Desktop is copied, not changed");
+        assert_eq!(q(&[public()], false), Quick { cut: false, copy: true, rename: false, delete: false }, "unpermitted Public Desktop item stays read-only");
         assert_eq!(q(&[file(), public()], false), Quick { cut: false, copy: true, rename: false, delete: false });
         assert_eq!(q(&[v(VirtualKind::RecycleBin)], false), Quick { cut: false, copy: false, rename: false, delete: false }, "a system icon is not a file");
         assert_eq!(q(&[file()], true), Quick { cut: false, copy: true, rename: false, delete: false }, "the protected preview only copies");
         assert!(q(&[file(), v(VirtualKind::ThisPc)], false).copy);
         assert_eq!(q(&[], false), Quick { cut: false, copy: false, rename: false, delete: false });
+
+        let q_pub = |sel: &[Kind], ro: bool| item_quick(sel, ItemCtx { read_only: ro, public_deletable: true, ..Default::default() });
+        assert_eq!(q_pub(&[public()], false), Quick { cut: false, copy: true, rename: false, delete: true });
+        assert_eq!(q_pub(&[file(), public()], false), Quick { cut: false, copy: true, rename: false, delete: true });
+        assert_eq!(q_pub(&[public()], true), Quick { cut: false, copy: true, rename: false, delete: false });
+        assert_eq!(q_pub(&[public(), v(VirtualKind::ThisPc)], false), Quick { cut: false, copy: true, rename: false, delete: false });
     }
 
     // ---- the empty desktop

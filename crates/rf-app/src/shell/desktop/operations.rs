@@ -57,6 +57,12 @@ impl DesktopView {
         paths.iter().any(|p| policy::is_under(p, &public))
     }
 
+    /// Whether every path in `paths` that lives under the Public Desktop can be deleted by the user's token.
+    pub(super) fn can_delete_public(&self, paths: &[PathBuf]) -> bool {
+        let Some(public) = self.public_dir() else { return true };
+        paths.iter().filter(|p| policy::is_under(p, &public)).all(|p| rf_win::fileops::can_delete(p))
+    }
+
     /// Where `sources` would go when dropped on the folder item `target`, and what the rules say about it: read-only, the Public
     /// Desktop, copy or move (`policy::into_folder`). One answer for the pointer while dragging and for the drop itself.
     pub(super) fn drop_target_folder(&self, target: &ItemId, sources: &[PathBuf], ctrl: bool, shift: bool) -> Option<(PathBuf, Result<Transfer, Refusal>)> {
@@ -272,10 +278,16 @@ impl DesktopView {
 
     pub(super) fn delete_selection(&mut self, permanent: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ids = self.selection_ids();
-        if ids.is_empty() || self.renaming.is_some() || !self.may_change(&ids, cx) {
+        if ids.is_empty() || self.renaming.is_some() {
             return;
         }
+        let origins: Vec<Origin> = ids.iter().map(|i| self.item(i).map_or(Origin::Public, |it| it.origin)).collect();
         let paths = self.paths_of(&ids);
+        let public_deletable = !origins.contains(&Origin::Public) || self.can_delete_public(&paths);
+        if let Err(why) = policy::delete_items(self.read_only(), &origins, public_deletable) {
+            self.refuse(why, cx);
+            return;
+        }
         self.delete_paths(paths, permanent, window, cx);
     }
 
@@ -286,8 +298,8 @@ impl DesktopView {
         if paths.is_empty() {
             return;
         }
-        if self.under_public(&paths) {
-            self.say(t!("Ortak masaüstü ve sistem öğeleri burada değiştirilmez"), cx);
+        if self.under_public(&paths) && !self.can_delete_public(&paths) {
+            self.refuse(Refusal::NotYours, cx);
             return;
         }
         // (the Recycle Bin switched off in Settings: every delete is permanent, issue 458)

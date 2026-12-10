@@ -24,13 +24,30 @@ pub enum Refusal {
     RealBin,
 }
 
-/// The items themselves change (cut, delete, rename, their properties): every one of them must be the user's own file.
+/// The items themselves change (cut, rename, their properties): every one of them must be the user's own file.
 pub fn change_items(read_only: bool, origins: &[Origin]) -> Result<(), Refusal> {
     if read_only {
         return Err(Refusal::ReadOnly);
     }
     if origins.iter().any(|o| *o != Origin::User) {
         return Err(Refusal::NotYours);
+    }
+    Ok(())
+}
+
+/// Deleting or recycling items: the user's own files are allowed when writable; Public Desktop items
+/// are allowed when `public_deletable` is true (the user's Windows token already permits deleting them);
+/// virtual system items are never deleted.
+pub fn delete_items(read_only: bool, origins: &[Origin], public_deletable: bool) -> Result<(), Refusal> {
+    if read_only {
+        return Err(Refusal::ReadOnly);
+    }
+    for origin in origins {
+        match origin {
+            Origin::User => {}
+            Origin::Public if public_deletable => {}
+            Origin::Public | Origin::Virtual(_) => return Err(Refusal::NotYours),
+        }
     }
     Ok(())
 }
@@ -166,5 +183,16 @@ mod tests {
         assert_eq!(open_plan(0, 8), OpenPlan { confirm: false, dirs_skipped: 0 });
         assert_eq!(open_plan(0, 12), OpenPlan { confirm: false, dirs_skipped: 4 });
         assert_eq!(open_plan(20, 30), OpenPlan { confirm: true, dirs_skipped: 22 });
+    }
+
+    #[test]
+    fn deleting_items_allows_permitted_public_desktop_but_never_virtual_or_readonly() {
+        assert_eq!(delete_items(false, &[Origin::User], false), Ok(()));
+        assert_eq!(delete_items(false, &[Origin::Public], false), Err(Refusal::NotYours));
+        assert_eq!(delete_items(false, &[Origin::User, Origin::Public], false), Err(Refusal::NotYours));
+        assert_eq!(delete_items(false, &[Origin::Public], true), Ok(()));
+        assert_eq!(delete_items(false, &[Origin::User, Origin::Public], true), Ok(()));
+        assert_eq!(delete_items(false, &[Origin::Public, VIRT], true), Err(Refusal::NotYours));
+        assert_eq!(delete_items(true, &[Origin::Public], true), Err(Refusal::ReadOnly));
     }
 }

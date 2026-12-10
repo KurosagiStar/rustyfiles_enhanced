@@ -94,8 +94,10 @@ impl DesktopView {
         let user_only = ids.iter().all(|i| self.item(i).is_some_and(|it| it.origin == Origin::User));
         let single = ids.len() == 1;
         let kinds = self.kinds_of(&ids);
+        let has_public = !user_only && ids.iter().any(|i| self.item(i).is_some_and(|it| it.origin == Origin::Public));
+        let public_deletable = !self.read_only() && has_public && self.can_delete_public(&self.paths_of(&ids));
         let bin_full = ids.iter().any(|i| self.item(i).is_some_and(|it| it.recycle_full == Some(true)));
-        let ctx = ItemCtx { read_only: self.read_only(), bin_full, bin_locked: self.is_scratch() };
+        let ctx = ItemCtx { read_only: self.read_only(), bin_full, bin_locked: self.is_scratch(), public_deletable };
         let items: Vec<Item> = item_menu(&kinds, ctx)
             .into_iter()
             .map(|row| match row {

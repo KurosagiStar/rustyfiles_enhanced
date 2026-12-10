@@ -194,6 +194,40 @@ pub fn delete(paths: &[PathBuf], permanent: bool) -> anyhow::Result<bool> {
     delete_through_engine(paths, permanent, flags, quiet_tracker())
 }
 
+/// Whether the current process token holds Windows `DELETE` permission on `path`
+/// (including `FILE_DELETE_CHILD` granted on its parent folder) without asking for elevation.
+pub fn can_delete(path: &Path) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+
+    const DELETE_ACCESS: u32 = 0x0001_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: FILE_FLAGS_AND_ATTRIBUTES = FILE_FLAGS_AND_ATTRIBUTES(0x0020_0000);
+
+    let w = if path.is_absolute() { crate::wide::long_path(path) } else { wide(path.as_os_str()) };
+    match unsafe {
+        CreateFileW(
+            PCWSTR(w.as_ptr()),
+            DELETE_ACCESS,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+    } {
+        Ok(h) => {
+            let _ = unsafe { CloseHandle(h) };
+            true
+        }
+        Err(e) => {
+            let code = e.code();
+            code == ERROR_SHARING_VIOLATION.to_hresult() || code == ERROR_LOCK_VIOLATION.to_hresult()
+        }
+    }
+}
+
 /// The engine part of every delete. With no shell: a permanent delete is our own parallel delete alone (what it cannot remove is an
 /// error that says so), the Recycle Bin is refused.
 fn delete_through_engine(paths: &[PathBuf], permanent: bool, flags: u32, tracker: Arc<Tracker>) -> anyhow::Result<bool> {
@@ -952,5 +986,33 @@ mod tests {
         assert_eq!(r, Ok(true));
         assert!(renamed);
         assert!(!super::probe::opened(&seen, "OperationStatusWindow"), "the engine showed its progress window: {seen:?}");
+    }
+
+    #[test]
+    fn can_delete_checks_windows_delete_access_and_respects_deny_ace() {
+        struct Guard(PathBuf, PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = std::process::Command::new("icacls").arg(&self.1).args(["/remove:d", "*S-1-1-0"]).output();
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("rf-can-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("item.lnk");
+        let sub = dir.join("subdir");
+        std::fs::write(&file, b"x").unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        let _guard = Guard(dir.clone(), file.clone());
+
+        assert!(can_delete(&file));
+        assert!(can_delete(&sub));
+        assert!(!can_delete(&dir.join("missing.lnk")));
+
+        let out = std::process::Command::new("icacls").arg(&file).args(["/deny", "*S-1-1-0:(D)"]).output().unwrap();
+        assert!(out.status.success(), "icacls failed: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(!can_delete(&file), "explicit Deny DELETE must make can_delete return false");
     }
 }
