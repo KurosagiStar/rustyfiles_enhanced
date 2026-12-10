@@ -81,7 +81,7 @@ impl DupesView {
                     let folder = folder.clone();
                     if out.cancelled {
                         v.state = State::Idle;
-                        v.note = Some(t!("The search was stopped.").to_string());
+                        v.note = Some(t!("Arama durduruldu.").to_string());
                     } else {
                         v.ticks = out.groups.iter().map(|g| keep_newest(&g.files)).collect();
                         v.state = State::Done { folder, out };
@@ -131,7 +131,7 @@ impl DupesView {
         } else if may_tick(t, fi) {
             t[fi] = true;
         } else {
-            self.note = Some(t!("One copy of each file stays: the last one can't be ticked.").to_string());
+            self.note = Some(t!("Her dosyanın bir kopyası kalır: sonuncusu işaretlenemez.").to_string());
         }
         cx.notify();
     }
@@ -197,8 +197,8 @@ impl DupesView {
                 let (paths, bytes, changed, no_bin) = checked;
                 if changed > 0 {
                     v.note = Some(match changed {
-                        1 => t!("1 file changed since the search and was left alone.").to_string(),
-                        n => t!("{n} files changed since the search and were left alone.").replace("{n}", &n.to_string()),
+                        1 => t!("1 dosya aramadan sonra değişti, ona dokunulmadı.").to_string(),
+                        n => t!("{n} dosya aramadan sonra değişti, onlara dokunulmadı.").replace("{n}", &n.to_string()),
                     });
                 }
                 cx.notify();
@@ -206,20 +206,20 @@ impl DupesView {
                     return;
                 }
                 if no_bin {
-                    v.note = Some(t!("Nothing was moved: a drive of these files has no Recycle Bin, or its bin would delete them for good.").to_string());
+                    v.note = Some(t!("Hiçbir şey taşınmadı: bu dosyaların bir sürücüsünde Geri Dönüşüm Kutusu yok ya da kutusu onları kalıcı olarak silerdi.").to_string());
                     return;
                 }
                 let me = cx.entity().downgrade();
                 let _ = window.update(cx, |_, window, cx| {
-                    let msg = t!("{items} ({size}) will be moved to the Recycle Bin. One copy of each file stays where it is.")
+                    let msg = t!("{items} ({size}) Geri Dönüşüm Kutusu'na taşınacak. Her dosyanın bir kopyası yerinde kalır.")
                         .replace("{items}", &crate::i18n::items(paths.len()))
                         .replace("{size}", &format::size(bytes));
                     crate::prompt::show(
-                        t!("Move the copies to the Recycle Bin?"),
+                        t!("Kopyalar Geri Dönüşüm Kutusu'na taşınsın mı?"),
                         Some(msg),
                         None,
                         vec![
-                            crate::prompt::Button::new(t!("Move to the Recycle Bin"), crate::prompt::Kind::Primary, move |_, _, cx| {
+                            crate::prompt::Button::new(t!("Geri Dönüşüm Kutusu'na taşı"), crate::prompt::Kind::Primary, move |_, _, cx| {
                                 crate::status_center::delete(cx, paths.clone(), false);
                                 let _ = me.update(cx, |v, cx| v.forget(&paths, cx));
                                 Ok(())
@@ -275,7 +275,7 @@ impl DupesView {
             }));
         }
         if let Some(folder) = folder {
-            items.push(Item::action(t!("Keep the copies in this folder"), MenuIcon::Lucide(L::Check), move |_, cx| {
+            items.push(Item::action(t!("Bu klasördeki kopyaları sakla"), MenuIcon::Lucide(L::Check), move |_, cx| {
                 let _ = me.update(cx, |v, cx| v.keep_in_folder(&folder, cx));
             }));
         }
@@ -340,9 +340,9 @@ impl Render for DupesView {
                 let (files, files_total) = (pr.files_done.load(std::sync::atomic::Ordering::Relaxed), pr.files_total.load(std::sync::atomic::Ordering::Relaxed));
                 let (bytes, bytes_total) = (pr.bytes_done.load(std::sync::atomic::Ordering::Relaxed), pr.bytes_total.load(std::sync::atomic::Ordering::Relaxed));
                 let what = match pr.phase() {
-                    Phase::Sizes => t!("Comparing sizes…").to_string(),
-                    Phase::Starts => t!("Reading the start of {n} files…").replace("{n}", &files_total.to_string()),
-                    Phase::Whole | Phase::Done => t!("Reading {n} files whole…").replace("{n}", &files_total.to_string()),
+                    Phase::Sizes => t!("Boyutlar karşılaştırılıyor…").to_string(),
+                    Phase::Starts => t!("{n} dosyanın başı okunuyor…").replace("{n}", &files_total.to_string()),
+                    Phase::Whole | Phase::Done => t!("{n} dosya tamamen okunuyor…").replace("{n}", &files_total.to_string()),
                 };
                 let frac = if bytes_total > 0 { (bytes as f32 / bytes_total as f32).clamp(0., 1.) } else { 0. };
                 let detail = format!("{files} / {files_total} · {} / {} · {} s", format::size(bytes), format::size(bytes_total), started.elapsed().as_secs());
@@ -369,9 +369,9 @@ impl DupesView {
         let folder = self.parent.upgrade().and_then(|v| v.read(cx).search_target()).map(|(_, _, f)| f);
         let min = Self::min_bytes(cx);
         let size_line = if min == 0 {
-            t!("Files of every size are compared (Settings › Files › Folder sizes).").to_string()
+            t!("Her boyuttaki dosya karşılaştırılır (Ayarlar › Dosyalar › Klasör boyutları).").to_string()
         } else {
-            t!("Files under {size} are left out (Settings › Files › Folder sizes).").replace("{size}", &format::size(min))
+            t!("{size} altındaki dosyalar dışarıda bırakılır (Ayarlar › Dosyalar › Klasör boyutları).").replace("{size}", &format::size(min))
         };
         v_flex()
             .size_full()
@@ -380,12 +380,12 @@ impl DupesView {
             .gap_2()
             .px_6()
             .child(Icon::new(L::Copy).size(px(36.)).text_color(p.accent))
-            .child(div().text_color(p.text).child(t!("Find files with the same content")))
+            .child(div().text_color(p.text).child(t!("Aynı içerikteki dosyaları bul")))
             .when_some(folder, |d, f| d.child(div().text_sm().text_color(p.text_secondary).child(f.to_string_lossy().into_owned())))
             .child(div().text_xs().text_color(p.text_tertiary).child(size_line))
-            .child(div().text_xs().text_color(p.text_tertiary).child(t!("The files are read to compare them: on a big drive this takes a while.")))
+            .child(div().text_xs().text_color(p.text_tertiary).child(t!("Karşılaştırmak için dosyalar okunur: büyük bir sürücüde bu biraz sürer.")))
             .when_some(self.note.clone(), |d, n| d.child(div().text_xs().text_color(p.text_secondary).child(n)))
-            .child(div().pt_2().child(btn("dup-find", p, t!("Find duplicates"), true, true).on_click(cx.listener(|v, _, _, cx| v.start(cx)))))
+            .child(div().pt_2().child(btn("dup-find", p, t!("Kopyaları bul"), true, true).on_click(cx.listener(|v, _, _, cx| v.start(cx)))))
     }
 
     fn render_done(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -394,28 +394,28 @@ impl DupesView {
         let ticked = self.ticked();
         let ticked_bytes: u64 = ticked.iter().map(|(.., frees)| frees).sum();
         let mut summary = if out.groups.is_empty() && self.moved {
-            t!("The copies were moved to the Recycle Bin.").to_string()
+            t!("Kopyalar Geri Dönüşüm Kutusu'na taşındı.").to_string()
         } else if out.groups.is_empty() {
-            t!("No duplicates found.").to_string()
+            t!("Kopya bulunamadı.").to_string()
         } else {
             match out.groups.len() {
-                1 => t!("1 file with copies · {size} could be freed").to_string(),
-                n => t!("{groups} files with copies · {size} could be freed").replace("{groups}", &n.to_string()),
+                1 => t!("Kopyası olan 1 dosya · {size} boşaltılabilir").to_string(),
+                n => t!("Kopyası olan {groups} dosya · {size} boşaltılabilir").replace("{groups}", &n.to_string()),
             }
             .replace("{size}", &format::size(wasted))
         };
         if out.skipped > 0 {
             let skipped = match out.skipped {
-                1 => t!("1 file could not be read (in use, no access, online only, or changed)").to_string(),
-                n => t!("{n} files could not be read (in use, no access, online only, or changed)").replace("{n}", &n.to_string()),
+                1 => t!("1 dosya okunamadı (kullanımda, erişim yok, yalnızca çevrimiçi ya da değişti)").to_string(),
+                n => t!("{n} dosya okunamadı (kullanımda, erişim yok, yalnızca çevrimiçi ya da değişti)").replace("{n}", &n.to_string()),
             };
             summary.push_str(&format!("  ·  {skipped}"));
         }
         let can_recycle = !ticked.is_empty() && !self.checking;
         let recycle_label = if ticked.is_empty() {
-            t!("Move to the Recycle Bin").to_string()
+            t!("Geri Dönüşüm Kutusu'na taşı").to_string()
         } else {
-            t!("Move {n} to the Recycle Bin ({size})").replace("{n}", &ticked.len().to_string()).replace("{size}", &format::size(ticked_bytes))
+            t!("{n} öğeyi Geri Dönüşüm Kutusu'na taşı ({size})").replace("{n}", &ticked.len().to_string()).replace("{size}", &format::size(ticked_bytes))
         };
         let has = !out.groups.is_empty();
         let bar = h_flex()
@@ -429,10 +429,10 @@ impl DupesView {
                 div().text_xs().text_color(p.text_tertiary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(folder.to_string_lossy().into_owned()),
             ))
             .when(has, |d| {
-                d.child(btn("dup-newest", p, t!("Keep the newest"), false, true).on_click(cx.listener(|v, _, _, cx| v.keep_all(true, cx))))
-                    .child(btn("dup-oldest", p, t!("Keep the oldest"), false, true).on_click(cx.listener(|v, _, _, cx| v.keep_all(false, cx))))
+                d.child(btn("dup-newest", p, t!("En yenisini sakla"), false, true).on_click(cx.listener(|v, _, _, cx| v.keep_all(true, cx))))
+                    .child(btn("dup-oldest", p, t!("En eskisini sakla"), false, true).on_click(cx.listener(|v, _, _, cx| v.keep_all(false, cx))))
             })
-            .child(btn("dup-again", p, t!("Search again"), false, true).on_click(cx.listener(|v, _, _, cx| v.start(cx))))
+            .child(btn("dup-again", p, t!("Yeniden ara"), false, true).on_click(cx.listener(|v, _, _, cx| v.start(cx))))
             .when(has, |d| {
                 d.child(btn("dup-recycle", p, recycle_label, true, can_recycle).when(can_recycle, |b| b.on_click(cx.listener(|v, _, window, cx| v.recycle(window, cx)))))
             });
@@ -470,7 +470,7 @@ impl DupesView {
                             .pb_1()
                             .text_xs()
                             .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(format!("{} × {}", format::size(g.size), g.files.len())))
-                            .child(div().text_color(p.text_tertiary).child(t!("{size} could be freed").replace("{size}", &format::size(g.wasted()))))
+                            .child(div().text_color(p.text_tertiary).child(t!("{size} boşaltılabilir").replace("{size}", &format::size(g.wasted()))))
                             .into_any_element()
                     }
                     Row::File(gi, fi) => {
@@ -481,8 +481,8 @@ impl DupesView {
                         let when = format::datetime(format::filetime_to_unix_ms(d.modified));
                         let links = match d.links.len() {
                             0 => None,
-                            1 => Some(t!("+1 hard link").to_string()),
-                            n => Some(t!("+{n} hard links").replace("{n}", &n.to_string())),
+                            1 => Some(t!("+1 sabit bağlantı").to_string()),
+                            n => Some(t!("+{n} sabit bağlantı").replace("{n}", &n.to_string())),
                         };
                         h_flex()
                             .id(("dup-file", i))

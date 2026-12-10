@@ -415,8 +415,8 @@ impl Render for DiskUsageView {
             .p_0p5()
             .rounded(theme::RADIUS_SM)
             .bg(p.pressed)
-            .child(tab_seg("t-usage", t!("Usage"), Tab::Usage))
-            .child(tab_seg("t-dupes", t!("Duplicates"), Tab::Duplicates));
+            .child(tab_seg("t-usage", t!("Kullanım"), Tab::Usage))
+            .child(tab_seg("t-dupes", t!("Kopyalar"), Tab::Duplicates));
         let summary = format!(
             "{} · {}",
             format::size(t.weight(cur, metric)),

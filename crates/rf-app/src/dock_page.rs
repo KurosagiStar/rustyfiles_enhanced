@@ -364,8 +364,8 @@ pub(crate) fn entries() -> Vec<Entry> {
             General,
             dock,
             L::Activity,
-            t!("Open HyperTask instead of Windows' Task Manager"),
-            Some(t!("Task Manager in the Dock's right-click menu and in Start opens HyperTask when it is installed (Settings › Add-ons). Without it, Windows' Task Manager opens as before.")),
+            t!("Windows Görev Yöneticisi yerine HyperTask'ı aç"),
+            Some(t!("Dock'un sağ tık menüsündeki ve Başlat'taki Görev Yöneticisi, HyperTask kuruluysa onu açar (Ayarlar › Eklentiler). Kurulu değilse Windows'un Görev Yöneticisi eskisi gibi açılır.")),
             Control::Switch(|s| s.dock_hypertask, |s, v| s.dock_hypertask = v),
         ),
         e(

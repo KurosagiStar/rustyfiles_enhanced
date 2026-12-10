@@ -2857,7 +2857,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 "sidebar-compact",
                 p,
                 if s.sidebar_extra_compact { 3u8 } else if s.sidebar_compact { 2 } else if s.sidebar_medium { 1 } else { 0 },
-                vec![(0u8, t!("Normal").to_string()), (1, t!("Orta yoğunlukta").to_string()), (2, t!("Sıkışık").to_string()), (3, t!("Extra compact").to_string())],
+                vec![(0u8, t!("Normal").to_string()), (1, t!("Orta yoğunlukta").to_string()), (2, t!("Sıkışık").to_string()), (3, t!("Çok sıkışık").to_string())],
                 |s, v| {
                     s.sidebar_extra_compact = v == 3;
                     s.sidebar_compact = v == 2;
@@ -3208,16 +3208,16 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 })),
                 sub(
                     &pp,
-                    t!("Recycle Bin location"),
-                    Some(t!("At the bottom above Settings, in the list under Tags (with HyperDownload), or among pinned folders")),
+                    t!("Geri Dönüşüm Kutusu'nun yeri"),
+                    Some(t!("En altta Ayarlar'ın üstünde, listede Etiketler'in altında (HyperDownload ile birlikte) ya da sabitlenmiş klasörlerin arasında")),
                     dropdown(
                         "sb-recycle-place",
                         &pp,
                         recycle_place,
                         vec![
-                            (settings::SidebarRecyclePlace::Bottom, t!("At the bottom").to_string()),
-                            (settings::SidebarRecyclePlace::List, t!("In the list").to_string()),
-                            (settings::SidebarRecyclePlace::Pinned, t!("In Pinned").to_string()),
+                            (settings::SidebarRecyclePlace::Bottom, t!("En altta").to_string()),
+                            (settings::SidebarRecyclePlace::List, t!("Listede").to_string()),
+                            (settings::SidebarRecyclePlace::Pinned, t!("Sabitlenenlerde").to_string()),
                         ],
                         |s, v| s.sidebar_recycle_place = v,
                     ),
@@ -4177,13 +4177,13 @@ fn files(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     v.push(card(
         p,
         L::Copy,
-        t!("Smallest duplicate file"),
-        Some(t!("Disk usage's Duplicates tab does not compare files smaller than this")),
+        t!("En küçük kopya dosya"),
+        Some(t!("Disk kullanımının Kopyalar sekmesi bundan küçük dosyaları karşılaştırmaz")),
         dropdown(
             "dupes-min",
             p,
             s.duplicates_min_mb,
-            std::iter::once((0, t!("Any size").to_string())).chain([1u32, 10, 100, 1024].into_iter().map(|m| (m, rf_core::format::size(m as u64 * 1024 * 1024)))).collect(),
+            std::iter::once((0, t!("Her boyut").to_string())).chain([1u32, 10, 100, 1024].into_iter().map(|m| (m, rf_core::format::size(m as u64 * 1024 * 1024)))).collect(),
             |s, v| s.duplicates_min_mb = v,
         ),
     ));
