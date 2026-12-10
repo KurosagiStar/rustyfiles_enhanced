@@ -1,20 +1,20 @@
-<h1 align="center">rustyfiles_enhanced</h1>
+<h1 align="center">rustyfiles_legacy</h1>
 
 <p align="center">
   <b>A fork of <a href="https://github.com/gelenmedya/rustyfiles">rustyfiles</a> focused on matching the native Windows 11 File Explorer look and layout — while keeping Rust's speed and adding quality-of-life fixes.</b>
 </p>
 
 <p align="center">
-  <a href="https://github.com/KurosagiStar/rustyfiles_enhanced/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/KurosagiStar/rustyfiles_enhanced?label=download&labelColor=232326&color=ff6a1a"></a>
+  <a href="https://github.com/KurosagiStar/rustyfiles_legacy/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/KurosagiStar/rustyfiles_legacy?label=download&labelColor=232326&color=ff6a1a"></a>
   <img alt="Windows 11, x64 and ARM64" src="https://img.shields.io/badge/Windows_11-x64_%7C_ARM64-3d3d44?labelColor=232326">
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-3d3d44?labelColor=232326"></a>
 </p>
 
-<img alt="rustyfiles_enhanced: Windows 11 File Explorer layout with native system icons, collapsible This PC, and full-width command bar" src="docs/screenshot-enhanced.png" width="100%">
+<img alt="rustyfiles_legacy: Windows 11 File Explorer layout with native system icons, collapsible This PC, and full-width command bar" src="docs/screenshot-enhanced.png" width="100%">
 
 ## What's different in this fork
 
-The goal of **rustyfiles_enhanced** is to feel immediately familiar to Windows 11 File Explorer users out of the box, without sacrificing rustyfiles' speed and features:
+The goal of **rustyfiles_legacy** is to feel immediately familiar to Windows 11 File Explorer users out of the box, without sacrificing rustyfiles' speed and features:
 
 - **Native Windows 11 layout:** Full-width command bar above the sidebar and content (staying visible on Home with non-applicable actions disabled), Explorer button order (`New | Cut..Delete | Sort, View, ... | Filter, Preview`), labeled `Sort`, `View`, and `Filter` buttons, and quick **Details / Grid** toggles in the bottom-right status bar.
 - **Native Windows 11 sidebar:** Collapsible **This PC** (`Este equipo`) with drives nested underneath, pinned folders aligned with drives, full-width selection highlights, real Windows 11 **Home** icon, and a dedicated **Drives** display section in Settings → Appearance → Sidebar.

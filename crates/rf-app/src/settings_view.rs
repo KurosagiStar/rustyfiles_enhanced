@@ -5677,11 +5677,11 @@ fn download_update_now(cx: &mut App) {
     .detach();
 }
 
-const REPO_URL: &str = "https://github.com/KurosagiStar/rustyfiles_enhanced";
+const REPO_URL: &str = "https://github.com/KurosagiStar/rustyfiles_legacy";
 const SITE_URL: &str = "https://rustyfiles.com";
 const DISCORD_URL: &str = "https://discord.gg/K2banZ36zJ";
-const ISSUES_URL: &str = "https://github.com/KurosagiStar/rustyfiles_enhanced/issues/new";
-const RELEASES_URL: &str = "https://github.com/KurosagiStar/rustyfiles_enhanced/releases";
+const ISSUES_URL: &str = "https://github.com/KurosagiStar/rustyfiles_legacy/issues/new";
+const RELEASES_URL: &str = "https://github.com/KurosagiStar/rustyfiles_legacy/releases";
 
 /// The About page's top: the logo beside the name (the brand wordmark, as on rustyfiles.com and the speed test card), drawn once per
 /// theme at twice its size so it stays sharp up to 200 % scaling.

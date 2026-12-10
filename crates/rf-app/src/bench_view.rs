@@ -20,7 +20,7 @@ use crate::t;
 use crate::theme::{self, Palette};
 
 const SITE: &str = "https://rustyfiles.com";
-const REPO: &str = "https://github.com/KurosagiStar/rustyfiles_enhanced";
+const REPO: &str = "https://github.com/KurosagiStar/rustyfiles_legacy";
 /// One dot of the race track stands for this long.
 const DOT_MS: f64 = 20.0;
 
