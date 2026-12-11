@@ -493,15 +493,37 @@ impl Places {
             }
         })
         .detach();
-        // Notice drives appearing/disappearing (USB, network mappings) without any shell hooks.
+        // Notice drives appearing/disappearing (USB, network mappings) without any shell hooks,
+        // and periodically refresh drive capacity/free space while the app is in front so This PC
+        // and the sidebar stay up to date automatically.
         cx.spawn(async move |this, cx| {
             let mut mask = rf_win::drives::drive_mask();
+            let mut ticks = 0u8;
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
                 let now = rf_win::drives::drive_mask();
                 if now != mask {
                     mask = now;
+                    ticks = 0;
                     if this.update(cx, |p, cx| p.refresh(cx)).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                ticks = ticks.wrapping_add(1);
+                if ticks % 3 == 0 && rf_win::window::app_in_front() {
+                    let fresh = cx.background_spawn(async { rf_win::drives::visible_drives() }).await;
+                    let alive = this.update(cx, |p, cx| {
+                        let changed = p.drives.len() != fresh.len()
+                            || p.drives.iter().zip(&fresh).any(|(a, b)| {
+                                a.root != b.root || a.free != b.free || a.total != b.total || a.label != b.label
+                            });
+                        if changed {
+                            p.drives = fresh;
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
                         break;
                     }
                 }

@@ -2081,7 +2081,9 @@ impl FolderView {
             rf_win::foldersize::shared_cache().invalidate(p);
             rf_win::everything::forget(p);
         }
-        if matches!(self.location(), Location::Home) {
+        if matches!(self.location(), Location::Home)
+            || matches!(self.location(), Location::Shell { parsing, .. } if parsing.eq_ignore_ascii_case(rf_win::shellfolder::THIS_PC))
+        {
             self.places.update(cx, |p, cx| p.refresh(cx));
         }
         if let (Location::RecycleBin, Some(rv)) = (self.location(), self.recycle.clone()) {
