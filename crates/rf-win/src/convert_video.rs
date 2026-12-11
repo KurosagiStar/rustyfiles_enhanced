@@ -1,5 +1,5 @@
 //! The converter's video work on Windows: Media Foundation (the system's own Source Reader and Sink Writer, with its hardware
-//! encoders when the PC has them) turns a video into MP4 (H.264 or HEVC with AAC), into its sound alone (M4A, MP3, WAV), into an
+//! encoders when the PC has them) turns a video into MP4 (H.264, HEVC or AV1 with AAC), into its sound alone (M4A, MP3, WAV), into an
 //! animated GIF or into one picture. Nothing outside Windows is used.
 //!
 //! WHERE IT RUNS. [`run`] is called by the helper process (`rustyfiles.exe --convert-video-helper`, see rf-app `convert_video`): a
@@ -285,7 +285,7 @@ fn setup_audio(reader: &IMFSourceReader, idx: u32, max_channels: u32) -> Result<
 pub fn run(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
     ensure!(job.source != job.dest, "a video cannot be converted onto itself");
     match job.target {
-        VideoTarget::Mp4H264 | VideoTarget::Mp4Hevc => transcode(job, rep),
+        VideoTarget::Mp4H264 | VideoTarget::Mp4Hevc | VideoTarget::Mp4Av1 => transcode(job, rep),
         VideoTarget::M4a | VideoTarget::Mp3 => audio_encode(job, rep),
         VideoTarget::Wav => audio_wav(job, rep),
         VideoTarget::Gif => gif(job, rep),
@@ -363,6 +363,7 @@ fn writer_attributes(container: &GUID, hardware: bool) -> Result<IMFAttributes> 
 
 fn transcode(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
     let hevc = job.target == VideoTarget::Mp4Hevc;
+    let av1 = job.target == VideoTarget::Mp4Av1;
     let (reader, streams) = open(&job.source)?;
     let vidx = streams.video.ok_or_else(|| anyhow!("this file has no picture"))?;
     let native = unsafe { reader.GetNativeMediaType(vidx, 0)? };
@@ -387,19 +388,26 @@ fn transcode(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
         .context("Windows cannot change this video's size and colours for the encoder")?;
 
     let writer = create_writer(&job.dest, &writer_attributes(&MFTranscodeContainerType_MPEG4, true)?)?;
-    let bitrate = video::video_bitrate(w, h, fps, job.options.quality, hevc);
+    let share = if av1 {
+        video::AV1_SHARE
+    } else if hevc {
+        video::HEVC_SHARE
+    } else {
+        1.0
+    };
+    let bitrate = video::video_bitrate_share(w, h, fps, job.options.quality, share);
     let mut lanes = Vec::new();
     unsafe {
-        let out = video_type(if hevc { &MFVideoFormat_HEVC } else { &MFVideoFormat_H264 }, w, h, &info)?;
+        let out = video_type(if av1 { &MFVideoFormat_AV1 } else if hevc { &MFVideoFormat_HEVC } else { &MFVideoFormat_H264 }, w, h, &info)?;
         out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
-        if !hevc {
+        if !hevc && !av1 {
             // (High profile: what a phone or a TV plays, and what the encoders do best)
             out.SetUINT32(&MF_MT_MPEG2_PROFILE, 100)?;
         }
         let sink_v = writer.AddStream(&out)?;
         writer
             .SetInputMediaType(sink_v, &video_type(&MFVideoFormat_NV12, w, h, &info)?, None)
-            .with_context(|| if hevc { "this PC's HEVC encoder does not take this video" } else { "Windows' H.264 encoder does not take this video" })?;
+            .with_context(|| if av1 { "this PC's AV1 encoder does not take this video" } else if hevc { "this PC's HEVC encoder does not take this video" } else { "Windows' H.264 encoder does not take this video" })?;
         lanes.push(Lane { reader_idx: vidx, sink_idx: sink_v, video: true, ended: false });
         if let Some((aidx, pcm)) = audio {
             let sink_a = writer.AddStream(&aac_type(pcm, job.options.quality)?)?;
@@ -754,17 +762,19 @@ fn encoder_listed(category: GUID, major: GUID, subtype: GUID) -> bool {
     ok && n > 0
 }
 
-/// The encoders this PC has that not every PC has: HEVC video (the graphics card's, or the HEVC Video Extensions') and MP3 sound.
+/// The encoders this PC has that not every PC has: HEVC video (the graphics card's, or the HEVC Video Extensions'), AV1 video (a recent
+/// graphics card's) and MP3 sound.
 /// Asks the system (some tens of milliseconds the first time): call it off the interface thread, or use [`encoders_cached`].
 pub fn encoders() -> rf_convert::Encoders {
     rf_convert::Encoders {
         hevc: encoder_listed(MFT_CATEGORY_VIDEO_ENCODER, MFMediaType_Video, MFVideoFormat_HEVC),
+        av1: encoder_listed(MFT_CATEGORY_VIDEO_ENCODER, MFMediaType_Video, MFVideoFormat_AV1),
         mp3: encoder_listed(MFT_CATEGORY_AUDIO_ENCODER, MFMediaType_Audio, MFAudioFormat_MP3),
     }
 }
 
 /// [`encoders`] without waiting: the answer once known, none until then (the first call starts the asking on a thread of its own, so
-/// a menu that is built at once shows no HEVC or MP3 entry the very first time, and one built a moment later does).
+/// a menu that is built at once shows no HEVC, AV1 or MP3 entry the very first time, and one built a moment later does).
 pub fn encoders_cached() -> rf_convert::Encoders {
     static ANSWER: OnceLock<rf_convert::Encoders> = OnceLock::new();
     static ASKED: Once = Once::new();

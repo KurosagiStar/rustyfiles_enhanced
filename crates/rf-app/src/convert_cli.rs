@@ -19,7 +19,7 @@ pub enum Target {
     /// A table or data format (csv, tsv, xlsx, ods, json). `md` and `html` are text formats here; for a table file they mean a table.
     Table(TableFormat),
     Audio(AudioFormat),
-    /// One of the video words (`mp4`, `hevc`). For a video file `m4a`, `mp3` and `wav` (the audio words) mean its sound, and `png`,
+    /// One of the video words (`mp4`, `hevc`, `av1`). For a video file `m4a`, `mp3` and `wav` (the audio words) mean its sound, and `png`,
     /// `jpg` and `gif` one frame of it (the first, or `--at`) and an animation: see [`video_target`].
     Video(VideoTarget),
     /// A document of the document family (`--to pdf` or `--to docx`).
@@ -46,8 +46,8 @@ pub struct Job {
     pub dpi: u32,
 }
 
-const USAGE: &str = "usage: rustyfiles convert <files...> --to <png|jpg|webp|avif|jxl|bmp|tif|gif|ico|qoi|md|html|txt|csv|tsv|xlsx|ods|json|mp3|m4a|flac|wav|mp4|hevc|pdf|docx> [--quality 1-100] [--max <pixels>] [--metadata remove|keep|nolocation] [--first-frame] [--semicolon] [--compact] [--separate] [--dpi <n>]
-   video: --to <mp4|hevc|m4a|mp3|wav|gif|png|jpg> [--res <1080|720|480>] [--fps <1-30>] [--at <seconds>]
+const USAGE: &str = "usage: rustyfiles convert <files...> --to <png|jpg|webp|avif|jxl|bmp|tif|gif|ico|qoi|md|html|txt|csv|tsv|xlsx|ods|json|mp3|m4a|flac|wav|mp4|hevc|av1|pdf|docx> [--quality 1-100] [--max <pixels>] [--metadata remove|keep|nolocation] [--first-frame] [--semicolon] [--compact] [--separate] [--dpi <n>]
+   video: --to <mp4|hevc|av1|m4a|mp3|wav|gif|png|jpg> [--res <1080|720|480>] [--fps <1-30>] [--at <seconds>]
    audio: --to <mp3|m4a|flac|wav> [--bitrate <kbps>] [--rate <Hz>] [--channels 1|2] [--bits 16|24] [--no-tags]";
 
 /// Reads the words after `convert`. A format is named by its extension (`png`, `jpg`, `jpeg`, `tiff`, `jxl`…), in any case.
@@ -203,7 +203,7 @@ fn convert_all(job: &Job, files: &[PathBuf]) -> Vec<(bool, String)> {
         }
         None => {
             for f in &videos {
-                lines.push(failed_line(f, &anyhow::anyhow!("a video turns into mp4, hevc, m4a, mp3, wav, gif, png or jpg")));
+                lines.push(failed_line(f, &anyhow::anyhow!("a video turns into mp4, hevc, av1, m4a, mp3, wav, gif, png or jpg")));
             }
         }
     }
@@ -368,6 +368,7 @@ mod tests {
         assert!(parse(&words("a.jpg --to png --metadata maybe")).is_err());
         let v = parse(&words("clip.mkv --to hevc --res 720p --fps 15 --at 2.5 --quality 30")).unwrap();
         assert_eq!(v.format, Target::Video(VideoTarget::Mp4Hevc));
+        assert_eq!(parse(&words("clip.mkv --to av1")).unwrap().format, Target::Video(VideoTarget::Mp4Av1));
         assert_eq!((v.video.short_side, v.video.fps, v.video.at_secs, v.video.quality), (Some(720), 15, 2.5, VideoQuality::Low));
         assert!(parse(&words("a.mp4 --to mp4 --fps 99")).is_err());
         assert!(parse(&words("a.mp4 --to mp4 --at -1")).is_err());

@@ -12,6 +12,8 @@ pub enum VideoTarget {
     Mp4H264,
     /// MP4 with HEVC video and AAC audio (offered only where the PC has an HEVC encoder).
     Mp4Hevc,
+    /// MP4 with AV1 video and AAC audio (offered only where the PC has an AV1 encoder: a recent graphics card's).
+    Mp4Av1,
     /// The sound alone, AAC in an M4A file.
     M4a,
     Mp3,
@@ -25,12 +27,12 @@ pub enum VideoTarget {
 
 impl VideoTarget {
     /// Every target, in the order the menu shows them.
-    pub const ALL: [VideoTarget; 8] = [Self::Mp4H264, Self::Mp4Hevc, Self::M4a, Self::Mp3, Self::Wav, Self::Gif, Self::FramePng, Self::FrameJpeg];
+    pub const ALL: [VideoTarget; 9] = [Self::Mp4H264, Self::Mp4Hevc, Self::Mp4Av1, Self::M4a, Self::Mp3, Self::Wav, Self::Gif, Self::FramePng, Self::FrameJpeg];
 
     /// The extension of the file this makes, without the dot.
     pub fn ext(self) -> &'static str {
         match self {
-            Self::Mp4H264 | Self::Mp4Hevc => "mp4",
+            Self::Mp4H264 | Self::Mp4Hevc | Self::Mp4Av1 => "mp4",
             Self::M4a => "m4a",
             Self::Mp3 => "mp3",
             Self::Wav => "wav",
@@ -45,15 +47,17 @@ impl VideoTarget {
         match self {
             Self::Mp4H264 => "h264",
             Self::Mp4Hevc => "hevc",
+            Self::Mp4Av1 => "av1",
             other => other.ext(),
         }
     }
 
-    /// The target a CLI word or a helper key names (`mp4` is H.264, `h265` is HEVC), in any case.
+    /// The target a CLI word or a helper key names (`mp4` is H.264, `h265` is HEVC, `av1` is AV1), in any case.
     pub fn of_key(word: &str) -> Option<Self> {
         Some(match word.trim_start_matches('.').to_ascii_lowercase().as_str() {
             "mp4" | "h264" | "avc" => Self::Mp4H264,
             "hevc" | "h265" => Self::Mp4Hevc,
+            "av1" => Self::Mp4Av1,
             "m4a" | "aac" => Self::M4a,
             "mp3" => Self::Mp3,
             "wav" => Self::Wav,
@@ -69,6 +73,7 @@ impl VideoTarget {
         match self {
             Self::Mp4H264 => "MP4 (H.264)",
             Self::Mp4Hevc => "MP4 (HEVC)",
+            Self::Mp4Av1 => "MP4 (AV1)",
             Self::M4a => "M4A (AAC)",
             Self::Mp3 => "MP3",
             Self::Wav => "WAV",
@@ -78,7 +83,7 @@ impl VideoTarget {
         }
     }
 
-    /// Whether the target needs the video's picture (and so an HEVC or H.264 encoder, a frame size).
+    /// Whether the target needs the video's picture (and so an AV1, HEVC or H.264 encoder, a frame size).
     pub fn has_picture(self) -> bool {
         !matches!(self, Self::M4a | Self::Mp3 | Self::Wav)
     }
@@ -108,6 +113,8 @@ pub fn is_video(ext: &str) -> bool {
 pub struct Encoders {
     /// An HEVC video encoder (the graphics card's or the HEVC Video Extensions').
     pub hevc: bool,
+    /// An AV1 video encoder (a recent graphics card's: NVIDIA RTX 40, AMD RX 7000, Intel Arc; or an add-on).
+    pub av1: bool,
     /// An MP3 encoder (Windows 11 no longer ships one; some PCs have one from an older Windows or an add-on).
     pub mp3: bool,
 }
@@ -125,7 +132,7 @@ pub fn video_targets<'a>(exts: impl IntoIterator<Item = &'a str>, have: Encoders
     if !any {
         return Vec::new();
     }
-    VideoTarget::ALL.into_iter().filter(|t| (have.hevc || *t != VideoTarget::Mp4Hevc) && (have.mp3 || *t != VideoTarget::Mp3)).collect()
+    VideoTarget::ALL.into_iter().filter(|t| (have.hevc || *t != VideoTarget::Mp4Hevc) && (have.av1 || *t != VideoTarget::Mp4Av1) && (have.mp3 || *t != VideoTarget::Mp3)).collect()
 }
 
 /// How good a video or a sound is made: the bits it may use.
@@ -193,6 +200,8 @@ impl VideoQuality {
 
 /// What share of H.264's bits HEVC needs for the same look.
 pub const HEVC_SHARE: f64 = 0.65;
+/// What share of H.264's bits AV1 needs for the same look (a hardware encoder is not as sparing as the best software one).
+pub const AV1_SHARE: f64 = 0.55;
 
 /// The most frames a GIF gets: more would be a file of hundreds of megabytes. A longer video gets fewer frames a second instead.
 pub const GIF_MAX_FRAMES: u32 = 600;
@@ -245,7 +254,11 @@ pub fn fit_long_side(w: u32, h: u32, side: u32) -> (u32, u32) {
 
 /// The bitrate (bits a second) of a `w` x `h` video at `fps` frames a second (clamped to 1 to 120).
 pub fn video_bitrate(w: u32, h: u32, fps: f64, quality: VideoQuality, hevc: bool) -> u32 {
-    let share = if hevc { HEVC_SHARE } else { 1.0 };
+    video_bitrate_share(w, h, fps, quality, if hevc { HEVC_SHARE } else { 1.0 })
+}
+
+/// [`video_bitrate`] with the share of H.264's bits the codec needs ([`HEVC_SHARE`], [`AV1_SHARE`], 1 for H.264).
+pub fn video_bitrate_share(w: u32, h: u32, fps: f64, quality: VideoQuality, share: f64) -> u32 {
     let bits = w as f64 * h as f64 * fps.clamp(1.0, 120.0) * quality.bits_per_pixel() * share;
     (bits as u64).clamp(250_000, 60_000_000) as u32
 }
@@ -459,7 +472,7 @@ pub fn rotate_rgba(rgba: &[u8], w: u32, h: u32, degrees: u32) -> (u32, u32, Vec<
 }
 
 /// The help the CLI prints for the video words.
-pub const CLI_WORDS: &str = "mp4|hevc|m4a|mp3|wav";
+pub const CLI_WORDS: &str = "mp4|hevc|av1|m4a|mp3|wav";
 
 #[cfg(test)]
 mod tests {
@@ -467,11 +480,13 @@ mod tests {
 
     #[test]
     fn a_selection_of_videos_is_offered_the_video_targets_and_nothing_else_is() {
-        let every = Encoders { hevc: true, mp3: true };
+        let every = Encoders { hevc: true, av1: true, mp3: true };
         let all = video_targets(["mp4", "mkv"], every);
         assert_eq!(all, VideoTarget::ALL.to_vec());
-        let no_hevc = video_targets(["mov"], Encoders { hevc: false, mp3: true });
+        let no_hevc = video_targets(["mov"], Encoders { hevc: false, av1: false, mp3: true });
         assert!(!no_hevc.contains(&VideoTarget::Mp4Hevc), "HEVC only where the PC has the encoder");
+        assert!(!no_hevc.contains(&VideoTarget::Mp4Av1), "AV1 only where the PC has the encoder");
+        assert!(video_targets(["mov"], Encoders { hevc: false, av1: true, mp3: false }).contains(&VideoTarget::Mp4Av1));
         assert!(!video_targets(["mov"], Encoders::default()).contains(&VideoTarget::Mp3), "MP3 only where the PC has the encoder");
         assert!(no_hevc.contains(&VideoTarget::Mp4H264) && no_hevc.contains(&VideoTarget::Gif));
         assert!(video_targets(["mp4", "txt"], every).is_empty(), "not all videos");
@@ -484,6 +499,7 @@ mod tests {
     fn the_cli_words_name_the_targets() {
         assert_eq!(VideoTarget::of_key("MP4"), Some(VideoTarget::Mp4H264));
         assert_eq!(VideoTarget::of_key(".h265"), Some(VideoTarget::Mp4Hevc));
+        assert_eq!(VideoTarget::of_key("AV1"), Some(VideoTarget::Mp4Av1));
         assert_eq!(VideoTarget::of_key("jpeg"), Some(VideoTarget::FrameJpeg));
         assert_eq!(VideoTarget::of_key("docx"), None);
         for t in VideoTarget::ALL {
@@ -509,6 +525,7 @@ mod tests {
         let hd = video_bitrate(1920, 1080, 30.0, q, false);
         assert!((4_500_000..5_500_000).contains(&hd), "1080p30 at medium is about 5 Mbit/s, got {hd}");
         assert!(video_bitrate(1920, 1080, 30.0, q, true) < hd, "HEVC needs less");
+        assert!(video_bitrate_share(1920, 1080, 30.0, q, AV1_SHARE) < video_bitrate(1920, 1080, 30.0, q, true), "AV1 needs less still");
         assert!(video_bitrate(1920, 1080, 30.0, VideoQuality::High, false) > hd);
         assert!(video_bitrate(1920, 1080, 30.0, VideoQuality::Low, false) < hd);
         assert_eq!(video_bitrate(64, 64, 1.0, q, false), 250_000, "a floor");

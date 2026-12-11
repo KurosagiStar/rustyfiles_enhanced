@@ -100,6 +100,13 @@ impl RingState {
         self.open.take()
     }
 
+    /// Escape: puts an open ring away and says so, so the key does nothing else (it must not also clear the selection). With no
+    /// ring open it changes nothing and is false. A ring opened by a drag only goes away: the drag is Windows' own and Esc cancels
+    /// it there, so no drop comes.
+    pub fn escape(&mut self) -> bool {
+        self.end().is_some()
+    }
+
     pub fn show(&mut self, ring: Ring) {
         OPEN.store(true, Ordering::Relaxed);
         self.open = Some(ring);
@@ -467,6 +474,21 @@ mod tests {
         // a list too small for the ring: its middle
         let c = fit_center(point(px(10.), px(10.)), size(px(200.), px(150.)), 12);
         assert_eq!((f32::from(c.x), f32::from(c.y)), (100., 75.));
+    }
+
+    #[test]
+    fn escape_puts_an_open_ring_away_and_is_false_when_none_is_open() {
+        use super::{Mode, Ring, RingState, is_open};
+        use gpui_kit::{point, px};
+        let mut st = RingState::default();
+        assert!(!st.escape(), "no ring: Esc is the list's own");
+        for mode in [Mode::Click, Mode::Drag] {
+            st.show(Ring::new(point(px(10.), px(10.)), Vec::new(), 1, mode));
+            assert!(is_open());
+            assert!(st.escape());
+            assert!(st.open.is_none() && !is_open());
+            assert!(!st.escape(), "the second Esc is the list's");
+        }
     }
 
     #[test]

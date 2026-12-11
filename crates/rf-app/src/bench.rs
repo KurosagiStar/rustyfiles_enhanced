@@ -60,6 +60,9 @@ pub struct AppRuns {
     pub runs: Vec<OpenResult>,
     /// Why it couldn't be measured, if it couldn't.
     pub error: Option<String>,
+    /// The app's version, as its program file gives it (results saved before it was kept have none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 impl AppRuns {
@@ -137,6 +140,45 @@ pub enum Progress {
 /// profile would carry 100 000 test files around).
 pub fn bench_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("rustyfiles").join("bench")
+}
+
+/// rustyfiles kept running in the background between its runs, as it is for everyone who has that setting on (the default of a new
+/// install): a copy with the test's own settings and an instance group of its own (`RUSTYFILES_INSTANCE`), so each start hands the
+/// folder to that copy and never to the user's running rustyfiles. Its first start is the warm-up run; [`run`] ends it afterwards.
+/// Until 1.2.0 the speed test measured rustyfiles only from scratch, so a card put a cold rustyfiles beside an Arke or Files that
+/// was already running (a card shared on 2026-12-10: Arke 300 ms *, rustyfiles 509 ms).
+pub fn rustyfiles_warm_app() -> App {
+    let exe = std::env::current_exe().map(|p| p.with_file_name("rustyfiles.exe")).unwrap_or_default();
+    let cfg = bench_dir().join("rustyfiles-warm");
+    App {
+        kind: AppKind::Rustyfiles,
+        exe,
+        env: vec![
+            ("RUSTYFILES_INSTANCE".into(), format!("speedtest{}", std::process::id())),
+            ("RUSTYFILES_CONFIG_DIR".into(), cfg.to_string_lossy().into_owned()),
+            ("RUSTYFILES_MUTE".into(), "1".into()),
+        ],
+    }
+}
+
+/// Whether `app` is [`rustyfiles_warm_app`]'s copy.
+pub fn is_warm_copy(app: &App) -> bool {
+    app.kind == AppKind::Rustyfiles && app.env.iter().any(|(k, _)| k == "RUSTYFILES_INSTANCE")
+}
+
+/// The speed test's background copy of rustyfiles, ended when the open tests are done (or the run stops on an error or a cancel).
+struct WarmCopy {
+    pid: u32,
+    exe: PathBuf,
+}
+
+impl Drop for WarmCopy {
+    fn drop(&mut self) {
+        if rf_win::bench::end_process(self.pid, &self.exe) {
+            // its files (the test's settings folder) are let go before the folder is removed
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
 }
 
 /// rustyfiles itself, started fresh with its own settings folder.
@@ -267,6 +309,13 @@ fn prepare_rustyfiles_settings() -> std::io::Result<()> {
     std::fs::write(
         cfg.join("settings.toml"),
         "restore_session = false\nrun_in_background = false\nauto_update = false\nstar_asked = true\nstarts = 1\n",
+    )?;
+    // the background copy: kept running, and nothing of its own to do between the runs (no index walk, no DirectLook, no tips)
+    let warm = bench_dir().join("rustyfiles-warm");
+    std::fs::create_dir_all(&warm)?;
+    std::fs::write(
+        warm.join("settings.toml"),
+        "restore_session = false\nrun_in_background = true\nauto_update = false\nstar_asked = true\nstarts = 1\nsearch_index = false\nname_index = false\ndirectlook_enabled = false\ntips_off = true\n",
     )
 }
 
@@ -458,9 +507,10 @@ pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> any
     };
 
     let mut open = Vec::new();
+    let mut warm: Option<WarmCopy> = None;
     for &t in &plan.open {
         let dir = root.join(t.folder());
-        let mut per_app: Vec<AppRuns> = plan.apps.iter().map(|a| AppRuns { app: a.kind, runs: Vec::new(), error: None }).collect();
+        let mut per_app: Vec<AppRuns> = plan.apps.iter().map(|a| AppRuns { app: a.kind, runs: Vec::new(), error: None, version: app_version(a) }).collect();
         // run 0 warms up (caches, the app's own first start); apps take turns each round
         for r in 0..=RUNS {
             for (k, app) in plan.apps.iter().enumerate() {
@@ -477,8 +527,14 @@ pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> any
                     continue;
                 }
                 match rf_win::bench::measure_open(app, &dir, OPEN_TIMEOUT, cancel) {
-                    Ok(res) if r > 0 => per_app[k].runs.push(res),
-                    Ok(_) => {}
+                    Ok(res) => {
+                        if is_warm_copy(app) && warm.as_ref().is_none_or(|w| w.pid != res.pid) {
+                            warm = Some(WarmCopy { pid: res.pid, exe: app.exe.clone() });
+                        }
+                        if r > 0 {
+                            per_app[k].runs.push(res);
+                        }
+                    }
                     Err(e) => {
                         log::warn!("bench: {} on {}: {e:#}", app.kind.name(), t.folder());
                         per_app[k].error = Some(format!("{e:#}"));
@@ -490,6 +546,7 @@ pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> any
         }
         open.push(OpenResults { test: t, apps: per_app });
     }
+    drop(warm);
     // a window an app opened after its measurement gave up on it is asked to close too
     if !plan.open.is_empty() {
         let left = rf_win::bench::close_test_windows();
@@ -558,6 +615,16 @@ pub fn run(plan: &Plan, progress: &dyn Fn(Progress), cancel: &AtomicBool) -> any
         }
     }
     Ok(r)
+}
+
+/// The version shown beside an app: ours as the build knows it, File Explorer's is Windows' (the card names that already), the
+/// others' from their program file.
+fn app_version(app: &App) -> Option<String> {
+    match app.kind {
+        AppKind::Rustyfiles => Some(crate::installer::version()),
+        AppKind::Explorer => None,
+        _ => rf_win::bench::exe_version(&app.exe),
+    }
 }
 
 /// The last results, if a test was run before.

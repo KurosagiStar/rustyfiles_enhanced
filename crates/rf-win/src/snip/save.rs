@@ -15,10 +15,11 @@ pub struct LocalTime {
     pub second: u16,
 }
 
-/// The file's name: `Ekran alıntısı YYYY-AA-GG SSddss.png` (year, month, day; hour, minute, second), for 13 November 2026 at 02:15:30:
-/// `Ekran alıntısı 2026-11-13 021530.png`.
-pub fn file_name(t: &LocalTime) -> String {
-    format!("Ekran al\u{131}nt\u{131}s\u{131} {:04}-{:02}-{:02} {:02}{:02}{:02}.png", t.year, t.month, t.day, t.hour, t.minute, t.second)
+/// The file's name: `<stem> YYYY-MM-DD HHmmss.png`, for 13 November 2026 at 02:15:30 and the stem "Ekran alıntısı":
+/// `Ekran alıntısı 2026-11-13 021530.png`. The stem is the word for a snip in the interface's language, which the app passes in:
+/// it used to be the Turkish word whatever the language, so an English interface saved "Ekran alıntısı ..." files.
+pub fn file_name(stem: &str, t: &LocalTime) -> String {
+    format!("{stem} {:04}-{:02}-{:02} {:02}{:02}{:02}.png", t.year, t.month, t.day, t.hour, t.minute, t.second)
 }
 
 /// The name with " (2)", " (3)" ... before the extension, for the `n`th try (1 is the plain name).
@@ -38,12 +39,12 @@ const TRIES: u32 = 200;
 /// Writes `png` into `dir` (made if it is missing) under the name for `t`, or the next free one: a second snip within the same second
 /// is `... (2).png`, never an overwrite of the first. Returns the path written. The file is created exclusively, so a name that appears
 /// between the look and the write is skipped, and a write that fails leaves nothing behind.
-pub fn save_png(dir: &Path, png: &[u8], t: &LocalTime) -> std::io::Result<PathBuf> {
+pub fn save_png(dir: &Path, png: &[u8], stem: &str, t: &LocalTime) -> std::io::Result<PathBuf> {
     if png.is_empty() {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "no picture"));
     }
     std::fs::create_dir_all(dir)?;
-    let base = file_name(t);
+    let base = file_name(stem, t);
     for n in 1..=TRIES {
         let path = dir.join(numbered(&base, n));
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
@@ -97,16 +98,16 @@ mod tests {
 
     #[test]
     fn the_name_is_ekran_alintisi_then_the_date_and_the_time_without_separators() {
-        assert_eq!(file_name(&T), "Ekran alıntısı 2026-11-13 021530.png");
+        assert_eq!(file_name("Ekran alıntısı", &T), "Ekran alıntısı 2026-11-13 021530.png");
         let late = LocalTime { year: 2027, month: 1, day: 2, hour: 23, minute: 5, second: 9 };
-        assert_eq!(file_name(&late), "Ekran alıntısı 2027-01-02 230509.png");
+        assert_eq!(file_name("Ekran alıntısı", &late), "Ekran alıntısı 2027-01-02 230509.png");
         let midnight = LocalTime { year: 2026, month: 12, day: 31, hour: 0, minute: 0, second: 0 };
-        assert_eq!(file_name(&midnight), "Ekran alıntısı 2026-12-31 000000.png");
+        assert_eq!(file_name("Ekran alıntısı", &midnight), "Ekran alıntısı 2026-12-31 000000.png");
     }
 
     #[test]
     fn a_second_try_is_numbered_before_the_extension() {
-        let n = file_name(&T);
+        let n = file_name("Ekran alıntısı", &T);
         assert_eq!(numbered(&n, 1), n);
         assert_eq!(numbered(&n, 2), "Ekran alıntısı 2026-11-13 021530 (2).png");
         assert_eq!(numbered(&n, 10), "Ekran alıntısı 2026-11-13 021530 (10).png");
@@ -118,7 +119,7 @@ mod tests {
         let s = Scratch::new("write");
         let dir = s.0.join("Pictures").join("Screenshots");
         assert!(!dir.exists());
-        let p = save_png(&dir, b"\x89PNG-bytes", &T).unwrap();
+        let p = save_png(&dir, b"\x89PNG-bytes", "Ekran alıntısı", &T).unwrap();
         assert_eq!(p, dir.join("Ekran alıntısı 2026-11-13 021530.png"));
         assert_eq!(std::fs::read(&p).unwrap(), b"\x89PNG-bytes");
     }
@@ -126,9 +127,9 @@ mod tests {
     #[test]
     fn two_snips_in_the_same_second_are_two_files_and_the_first_is_never_overwritten() {
         let s = Scratch::new("twice");
-        let a = save_png(&s.0, b"first", &T).unwrap();
-        let b = save_png(&s.0, b"second", &T).unwrap();
-        let c = save_png(&s.0, b"third", &T).unwrap();
+        let a = save_png(&s.0, b"first", "Ekran alıntısı", &T).unwrap();
+        let b = save_png(&s.0, b"second", "Ekran alıntısı", &T).unwrap();
+        let c = save_png(&s.0, b"third", "Ekran alıntısı", &T).unwrap();
         assert_ne!(a, b);
         assert_eq!(b.file_name().unwrap().to_string_lossy(), "Ekran alıntısı 2026-11-13 021530 (2).png");
         assert_eq!(c.file_name().unwrap().to_string_lossy(), "Ekran alıntısı 2026-11-13 021530 (3).png");
@@ -140,7 +141,7 @@ mod tests {
     #[test]
     fn nothing_is_written_for_an_empty_picture() {
         let s = Scratch::new("empty");
-        assert!(save_png(&s.0, b"", &T).is_err());
+        assert!(save_png(&s.0, b"", "Ekran alıntısı", &T).is_err());
         assert!(!s.0.exists(), "not even the folder");
     }
 
@@ -151,7 +152,7 @@ mod tests {
         // a FILE where the folder should be
         let file = s.0.join("Screenshots");
         std::fs::write(&file, b"x").unwrap();
-        assert!(save_png(&file, b"png", &T).is_err());
+        assert!(save_png(&file, b"png", "Ekran alıntısı", &T).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"x", "the file in the way is untouched");
     }
 

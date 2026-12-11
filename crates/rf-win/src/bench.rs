@@ -429,6 +429,9 @@ pub struct OpenResult {
     pub changes: Vec<f64>,
     /// The owning process's executable.
     pub process: String,
+    /// The owning process's id: the speed test ends its own background copy of rustyfiles by it, and only that one.
+    #[serde(default, skip_serializing)]
+    pub pid: u32,
 }
 
 /// Starts `app` on `folder` and measures it (see the module notes). Blocking; `cancel` stops
@@ -559,7 +562,24 @@ pub fn measure_launch(app: &App, arg: &std::ffi::OsStr, title: &str, quiet: Dura
         timed_out,
         changes,
         process,
+        pid: win.pid,
     })
+}
+
+/// Ends the process `pid` if its program is `exe` and it is not this process: the speed test's own copy of rustyfiles that kept
+/// running in the background between its runs (the user's rustyfiles, a different process, is never touched).
+pub fn end_process(pid: u32, exe: &Path) -> bool {
+    if pid == 0 || pid == std::process::id() || !runs_exe(pid, exe) {
+        return false;
+    }
+    Proc::open(pid).is_some_and(|p| unsafe { TerminateProcess(p.0, 0) }.is_ok())
+}
+
+/// The program's own version (its ProductVersion), when the file has one.
+pub fn exe_version(exe: &Path) -> Option<String> {
+    let v = crate::pe::info(exe)?.product_version?;
+    let v = v.trim();
+    (!v.is_empty()).then(|| v.to_string())
 }
 
 /// Closes the window this run opened; waits up to 5 s. Our own child (rustyfiles started as its own instance) is ended if it is

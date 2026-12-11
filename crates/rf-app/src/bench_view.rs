@@ -14,7 +14,7 @@ use gpui_kit::*;
 use parking_lot::Mutex;
 use rf_win::bench::{App as BenchApp, AppKind, Machine, OpenResult};
 
-use crate::bench::{OpenTest, Progress, Results};
+use crate::bench::{AppRuns, OpenResults, OpenTest, Progress, Results};
 use crate::settings::{self, Settings};
 use crate::t;
 use crate::theme::{self, Palette};
@@ -119,6 +119,19 @@ fn test_label(t: OpenTest) -> &'static str {
     }
 }
 
+/// The name of an app's row: rustyfiles is measured twice, from scratch and while its copy runs in the background.
+fn row_label(k: AppKind, shared: bool) -> String {
+    if k == AppKind::Rustyfiles && shared { t!("rustyfiles, arka planda").to_string() } else { app_label(k).to_string() }
+}
+
+/// rustyfiles' median on `o`, measured the way `shared` says: started from scratch, or handed to its copy running in the background.
+/// The other apps' time is set beside the rustyfiles time measured the same way (a card on 2026-12-10 put an Arke that was already
+/// running beside a rustyfiles started from scratch).
+fn ours_like(o: &OpenResults, shared: bool) -> Option<f64> {
+    let ms = |want: bool| o.apps.iter().filter(|a| a.app == AppKind::Rustyfiles).filter_map(|a| a.median()).find(|m| m.shared == want).map(|m| m.settled_ms);
+    ms(shared).or_else(|| ms(!shared))
+}
+
 fn app_label(k: AppKind) -> &'static str {
     match k {
         AppKind::Rustyfiles => "rustyfiles",
@@ -147,9 +160,9 @@ fn machine_line(m: &Machine) -> String {
 /// rustyfiles' median and the slowest other app's on `test`, for the headline.
 fn speedup(r: &Results, test: OpenTest, other: AppKind) -> Option<(f64, f64)> {
     let o = r.open.iter().find(|o| o.test == test)?;
-    let ours = o.apps.iter().find(|a| a.app == AppKind::Rustyfiles)?.median()?.settled_ms;
-    let theirs = o.apps.iter().find(|a| a.app == other)?.median()?.settled_ms;
-    Some((ours, theirs))
+    let theirs = o.apps.iter().find(|a| a.app == other)?.median()?;
+    let ours = ours_like(o, theirs.shared)?;
+    Some((ours, theirs.settled_ms))
 }
 
 // ---------------------------------------------------------------- running
@@ -159,7 +172,7 @@ fn start(cx: &mut App) {
     if st.running.is_some() {
         return;
     }
-    let mut apps = vec![crate::bench::rustyfiles_app()];
+    let mut apps = vec![crate::bench::rustyfiles_app(), crate::bench::rustyfiles_warm_app()];
     apps.extend(st.detected.iter().filter(|a| !st.off.contains(&a.kind)).cloned());
     let plan = crate::bench::Plan { apps, open: OpenTest::ALL.to_vec(), copy: true, engines: true };
     let shared = Arc::new(Mutex::new(Shared::default()));
@@ -277,10 +290,23 @@ fn app_key(k: AppKind) -> &'static str {
 
 /// The results as the site reads them (link format v1, agreed with the site): a small JSON,
 /// base64url, in the path of rustyfiles.com/r/…. Measurements and the PC model only.
+/// Each app's runs with its key in the share link: the second rustyfiles (its background copy) is "rfw", so it does not overwrite the
+/// first.
+fn keyed(apps: &[AppRuns]) -> Vec<(&AppRuns, &'static str)> {
+    let mut seen_ours = false;
+    apps.iter()
+        .map(|a| {
+            let key = if a.app == AppKind::Rustyfiles && std::mem::replace(&mut seen_ours, true) { "rfw" } else { app_key(a.app) };
+            (a, key)
+        })
+        .collect()
+}
+
 pub(crate) fn share_payload(r: &Results) -> serde_json::Value {
     use serde_json::{Map, Value, json};
     let mut open = Vec::new();
     let mut shared: Vec<&str> = Vec::new();
+    let mut versions = Map::new();
     for o in &r.open {
         let mut row = Map::new();
         let n = match o.test {
@@ -294,11 +320,14 @@ pub(crate) fn share_payload(r: &Results) -> serde_json::Value {
             }
         };
         row.insert("n".into(), json!(n));
-        for a in &o.apps {
+        for (a, key) in keyed(&o.apps) {
             let m = a.median();
-            row.insert(app_key(a.app).into(), m.map_or(Value::Null, |m| json!(m.settled_ms.round() as i64)));
-            if m.is_some_and(|m| m.shared) && !shared.contains(&app_key(a.app)) {
-                shared.push(app_key(a.app));
+            row.insert(key.into(), m.map_or(Value::Null, |m| json!(m.settled_ms.round() as i64)));
+            if m.is_some_and(|m| m.shared) && !shared.contains(&key) {
+                shared.push(key);
+            }
+            if let Some(v) = &a.version {
+                versions.insert(key.into(), json!(v));
             }
         }
         open.push(Value::Object(row));
@@ -310,6 +339,7 @@ pub(crate) fn share_payload(r: &Results) -> serde_json::Value {
         "pc": {"cpu": r.machine.cpu, "ram": r.machine.ram_gb, "disk": r.machine.disk, "os": r.machine.windows, "cores": r.machine.cores},
         "open": open,
         "shared": shared,
+        "ver": versions,
     });
     let o = out.as_object_mut().expect("object");
     // CPU and memory from the largest folder that was opened
@@ -321,10 +351,10 @@ pub(crate) fn share_payload(r: &Results) -> serde_json::Value {
     };
     if let Some(l) = r.open.iter().filter(|x| size(x.test) > 0).max_by_key(|x| size(x.test)) {
         let (mut cpu, mut mem) = (Map::new(), Map::new());
-        for a in &l.apps {
+        for (a, key) in keyed(&l.apps) {
             let m = a.median();
-            cpu.insert(app_key(a.app).into(), m.map_or(Value::Null, |m| json!(m.cpu_ms.round() as i64)));
-            mem.insert(app_key(a.app).into(), m.map_or(Value::Null, |m| json!(((if m.private > 0 { m.private } else { m.ram }) as f64 / 1_048_576.0).round() as i64)));
+            cpu.insert(key.into(), m.map_or(Value::Null, |m| json!(m.cpu_ms.round() as i64)));
+            mem.insert(key.into(), m.map_or(Value::Null, |m| json!(((if m.private > 0 { m.private } else { m.ram }) as f64 / 1_048_576.0).round() as i64)));
         }
         o.insert("of".into(), json!(size(l.test)));
         o.insert("cpu".into(), Value::Object(cpu));
@@ -430,7 +460,7 @@ fn summary_text(r: &Results, link: &str) -> String {
         let row: Vec<String> = o
             .apps
             .iter()
-            .filter_map(|a| a.median().map(|m| format!("{} {}{}", app_label(a.app), ms(m.settled_ms), if m.shared { "*" } else { "" })))
+            .filter_map(|a| a.median().map(|m| format!("{} {}{}", row_label(a.app, m.shared), ms(m.settled_ms), if m.shared { "*" } else { "" })))
             .collect();
         if !row.is_empty() {
             lines.push(format!("{}: {}", test_label(o.test), row.join(", ")));
@@ -516,6 +546,7 @@ fn card_svg(r: &Results) -> String {
     let test = if r.open.iter().any(|o| o.test == OpenTest::Files100k) { OpenTest::Files100k } else { r.open.iter().map(|o| o.test).find(|t| *t != OpenTest::Start).unwrap_or(OpenTest::Files10k) };
     let row = r.open.iter().find(|o| o.test == test);
     let mut rows: Vec<(AppKind, f64, bool)> = row.map(|o| o.apps.iter().filter_map(|a| a.median().map(|m| (a.app, m.settled_ms, m.shared))).collect()).unwrap_or_default();
+    let version = |k: AppKind| row.and_then(|o| o.apps.iter().find(|a| a.app == k)).and_then(|a| a.version.clone());
     rows.sort_by(|a, b| a.1.total_cmp(&b.1));
     // at most four bars: rustyfiles and File Explorer always, then the fastest of the others (one very slow app would shrink the
     // others to dots)
@@ -529,8 +560,9 @@ fn card_svg(r: &Results) -> String {
         }
     }
     keep.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let ours = rows.iter().find(|x| x.0 == AppKind::Rustyfiles).map(|x| x.1);
-    let explorer = rows.iter().find(|x| x.0 == AppKind::Explorer).map(|x| x.1);
+    let explorer_row = rows.iter().find(|x| x.0 == AppKind::Explorer);
+    let explorer = explorer_row.map(|x| x.1);
+    let ours = row.and_then(|o| ours_like(o, explorer_row.is_some_and(|x| x.2)));
 
     // the background, the wordmark, who measured it where
     let mut s = format!(
@@ -551,7 +583,7 @@ fn card_svg(r: &Results) -> String {
 "##,
         crate::brand::wordmark_nested(m as f32, 46.0, 50.0, INK),
         w - m,
-        esc(t!("Bilgisayarımdaki hız testi")),
+        esc(&format!("{} · {}", t!("Bilgisayarımdaki hız testi"), card_date(r.when))),
         w - m,
         esc(&machine_line(&r.machine)),
     );
@@ -586,7 +618,7 @@ fn card_svg(r: &Results) -> String {
             y + 15.0,
             if mine { HEAD } else { BODY },
             if mine { INK } else { DIM },
-            esc(app_label(*app)),
+            if mine && *shared { label_with(app_label(*app), t!("arka planda"), FAINT) } else { label_with_version(app_label(*app), version(*app).as_deref(), FAINT) },
             y + 4.0,
             y + 4.0,
             if mine { "url(#hot)" } else { "#3a3940" },
@@ -669,6 +701,23 @@ fn card_svg(r: &Results) -> String {
         esc(&shared_note),
     ));
     s
+}
+
+/// The day the test ran, as 2026-12-11 (the same in every language).
+fn card_date(when_ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(when_ms).map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()).unwrap_or_default()
+}
+
+/// An app's name on the card with its version after it, smaller; left out when both would not fit the name column (200 px).
+fn label_with(name: &str, after: &str, faint: &str) -> String {
+    format!("{}<tspan font-size=\"13\" fill=\"{faint}\" dx=\"6\">{}</tspan>", esc(name), esc(after))
+}
+
+fn label_with_version(name: &str, version: Option<&str>, faint: &str) -> String {
+    match version {
+        Some(v) if name.chars().count() + v.chars().count() <= 22 => format!("{}<tspan font-size=\"13\" fill=\"{faint}\" dx=\"6\">{}</tspan>", esc(name), esc(v)),
+        _ => esc(name),
+    }
 }
 
 fn hwnd(window: &Window) -> Option<isize> {
@@ -832,6 +881,29 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     let elapsed = st.replay.elapsed().as_secs_f64() * 1000.0;
     let note_text = st.note.as_ref().filter(|n| n.1.elapsed() < Duration::from_millis(2500)).map(|n| n.0.clone());
     out.push(race_card(p, &r, race, elapsed));
+    // the user's own copy starts from scratch for every window while the setting is off: the test's background row is the speed
+    // they would get with it on (the user, 2026-12-11: those who have it off must be told)
+    if !cx.global::<Settings>().run_in_background {
+        out.push(
+            h_flex()
+                .gap_3()
+                .items_center()
+                .px_4()
+                .py_3()
+                .rounded(theme::RADIUS)
+                .border_1()
+                .border_color(p.border)
+                .bg(p.hover)
+                .child(Icon::new(L::Zap).size(px(16.)).text_color(p.accent))
+                .child(div().flex_1().min_w_0().text_sm().text_color(p.text).child(t!(
+                    "Arka planda çalışma sizde kapalı, bu yüzden rustyfiles'ınız klasörleri bu testteki \"rustyfiles, arka planda\" satırından yavaş açıyor. Açarsanız o hızda açar."
+                )))
+                .child(crate::settings_view::button("bench-background-on", p, t!("Aç"), |_, cx| {
+                    crate::settings::update(cx, |s| s.run_in_background = true)
+                }))
+                .into_any_element(),
+        );
+    }
     out.push(table_card(p, &r));
     if let Some(e) = engines_card(p, &r) {
         out.push(e);
@@ -940,7 +1012,7 @@ fn race_card(p: &Palette, r: &Results, race: OpenTest, elapsed: f64) -> AnyEleme
             h_flex()
                 .gap_3()
                 .items_center()
-                .child(div().w(px(120.)).flex_shrink_0().text_sm().child(app_label(app)))
+                .child(div().w(px(120.)).flex_shrink_0().text_sm().truncate().child(row_label(app, m.as_ref().is_some_and(|m| m.shared))))
                 .child(div().flex_1().min_w_0().child(track))
                 .child(
                     div()
@@ -995,7 +1067,7 @@ fn table_card(p: &Palette, r: &Results) -> AnyElement {
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .child(div().w(px(112.)).flex_shrink_0().text_sm().text_color(p.text_secondary).truncate().child(app_label(a.app)))
+                    .child(div().w(px(112.)).flex_shrink_0().text_sm().text_color(p.text_secondary).truncate().child(row_label(a.app, a.median().is_some_and(|m| m.shared))))
                     .child(
                         div()
                             .w(px(84.))
@@ -1182,6 +1254,39 @@ fn share_card(p: &Palette, note_text: Option<String>) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    /// rustyfiles from scratch and with its background copy, as Settings › Speed test now runs them, on the 10 000-file folder;
+    /// the card goes to %TEMP%\rf-bench-card-background.png. The background row must be a handed-over ("already running") one and
+    /// its copy must be gone afterwards; the user's running rustyfiles is never touched (its own instance group). Opens windows:
+    /// run by hand (`cargo test -p rf-app --lib background_row -- --ignored --nocapture`). The last results of Settings › Speed
+    /// test are kept and put back.
+    #[test]
+    #[ignore]
+    fn background_row() {
+        let last = crate::bench::bench_dir().join("results.json");
+        let kept = std::fs::read(&last).ok();
+        let warm = crate::bench::rustyfiles_warm_app();
+        let plan = crate::bench::Plan { apps: vec![crate::bench::rustyfiles_app(), warm.clone()], open: vec![crate::bench::OpenTest::Files10k], copy: false, engines: false };
+        let r = crate::bench::run(&plan, &|_| {}, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        match kept {
+            Some(b) => std::fs::write(&last, b).unwrap(),
+            None => {
+                let _ = std::fs::remove_file(&last);
+            }
+        }
+        for a in &r.open[0].apps {
+            let runs: Vec<String> = a.runs.iter().map(|x| format!("{:.0}{}", x.settled_ms, if x.shared { "*" } else { "" })).collect();
+            eprintln!("{:?} {:?}: median {:?} ms, runs [{}] {:?}", a.app, a.version, a.median().map(|m| m.settled_ms.round()), runs.join(", "), a.error);
+        }
+        let (cold, hot) = (&r.open[0].apps[0], &r.open[0].apps[1]);
+        assert!(cold.median().is_some_and(|m| !m.shared), "from scratch");
+        assert!(hot.runs.iter().all(|m| m.shared) && !hot.runs.is_empty(), "every background run handed over to the copy");
+        let pid = hot.runs[0].pid;
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().map(|o| !String::from_utf8_lossy(&o.stdout).contains("rustyfiles")).unwrap(), "the background copy was ended");
+        let pic = rf_win::bench::render_card(&super::card_svg(&r), 1.0, crate::brand::FONTS).unwrap();
+        std::fs::write(std::env::temp_dir().join("rf-bench-card-background.png"), &pic.png).unwrap();
+    }
+
     /// Draws the card from the last results on this machine (when there are any) to %TEMP%.
     #[test]
     fn card_renders() {
@@ -1200,7 +1305,7 @@ mod tests {
         let run = |ms: f64, mb: u64| OpenResult { settled_ms: ms, private_ws: mb << 20, ..Default::default() };
         let apps = [(AppKind::Rustyfiles, 211.0, 62), (AppKind::Explorer, 1148.0, 87), (AppKind::DoubleCommander, 1395.0, 140), (AppKind::Arke, 358.0, 64), (AppKind::ExplorerPlusPlus, 14913.0, 226)]
             .into_iter()
-            .map(|(app, ms, mb)| AppRuns { app, runs: vec![run(ms, mb)], error: None })
+            .map(|(app, ms, mb)| AppRuns { app, runs: vec![run(ms, mb)], error: None, version: None })
             .collect();
         let v = |ours: f64, windows: f64| Some(Versus { ours_ms: Some(ours), windows_ms: Some(windows), ..Default::default() });
         Results {

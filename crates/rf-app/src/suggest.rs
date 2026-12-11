@@ -21,10 +21,13 @@ pub enum Tip {
     Admin,
     /// After some days of use: the Dock.
     Dock,
+    /// Running in the background is off (a settings file from before 1.2.0 keeps it off): every window is a start from scratch, and
+    /// a folder takes several times as long to open (the user, 2026-12-11: people who have it off must hear that it is faster on).
+    Background,
 }
 
 impl Tip {
-    pub const ALL: [Tip; 5] = [Tip::FileManager, Tip::CatchExplorer, Tip::Archives, Tip::Admin, Tip::Dock];
+    pub const ALL: [Tip; 6] = [Tip::FileManager, Tip::CatchExplorer, Tip::Archives, Tip::Admin, Tip::Dock, Tip::Background];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -33,6 +36,7 @@ impl Tip {
             Tip::Archives => "archives",
             Tip::Admin => "admin",
             Tip::Dock => "dock",
+            Tip::Background => "background",
         }
     }
 
@@ -64,6 +68,7 @@ fn settled(t: Tip, s: &Settings, f: &Facts) -> bool {
             Tip::Archives => s.quick_setup_clicked.iter().any(|k| k == "archives"),
             Tip::Admin => f.admin,
             Tip::Dock => s.dock_enabled,
+            Tip::Background => s.run_in_background,
         }
 }
 
@@ -79,6 +84,10 @@ pub fn due(s: &Settings, f: &Facts) -> Option<Tip> {
     // asked for by something on screen, in the order they were
     if let Some(t) = s.tips_waiting.iter().filter_map(|k| Tip::from_key(k)).find(|&t| !settled(t, s, f)) {
         return Some(t);
+    }
+    // the speed it costs comes first, from the second start on (Quick setup or not: there it is one row among nine)
+    if s.starts >= 2 && !settled(Tip::Background, s, f) {
+        return Some(Tip::Background);
     }
     // the rest after some days of use, and not while Quick setup on Home shows them anyway
     if !s.quick_setup_closed {
@@ -116,6 +125,20 @@ mod tests {
     use crate::settings::Settings;
 
     const NOW: i64 = 1_800_000_000_000;
+
+    #[test]
+    fn background_off_is_suggested_first_from_the_second_start() {
+        let mut s = used_for(0, 1);
+        s.run_in_background = false;
+        assert_eq!(due(&s, &at(NOW)), None, "not on the very first start");
+        s.starts = 2;
+        assert_eq!(due(&s, &at(NOW)), Some(Tip::Background));
+        s.run_in_background = true;
+        assert_eq!(due(&s, &at(NOW)), None, "on already: nothing to suggest");
+        s.run_in_background = false;
+        answered(Tip::Background, &mut s, NOW);
+        assert_ne!(due(&s, &at(NOW + 2 * DAY_MS)), Some(Tip::Background), "answered once, never again");
+    }
 
     fn used_for(days: i64, starts: u32) -> Settings {
         Settings { first_start_ms: NOW - days * DAY_MS, starts, quick_setup_closed: true, ..Default::default() }
@@ -280,7 +303,7 @@ impl Item {
                 t!("Zip, 7z, rar çift tıklayınca açılır; Windows'un sayfasında rustyfiles'ı seçin"),
             ),
             Item::Dialogs => (L::FolderOpen, t!("Aç / Kaydet pencereleri"), t!("Diğer programların dosya açma ve kaydetme pencereleri rustyfiles ile açılır")),
-            Item::Background => (L::Zap, t!("Arka planda çalış"), t!("Pencere kapanınca da hazır bekler; yeni pencere anında açılır")),
+            Item::Background => (L::Zap, t!("Arka planda çalış"), t!("Pencere kapanınca da hazır bekler; klasörler birkaç kat hızlı açılır")),
             Item::StartWithWindows => (L::Power, t!("Windows ile başlat"), t!("Oturum açılınca arka planda başlar")),
             Item::Admin => (
                 L::ShieldCheck,
@@ -399,7 +422,9 @@ pub fn quick_setup_shown(cx: &App) -> bool {
 pub fn quick_setup(p: &Palette, width: f32, cx: &App) -> AnyElement {
     let s = cx.global::<Settings>();
     let n = now();
-    let items: Vec<Item> = ITEMS.into_iter().filter(|i| i.offered(&n)).collect();
+    // running in the background is on by default: its row is shown only while it is off, or it would be turned off by people who
+    // take a switch that is on already for one they do not need (the user, 2026-12-11)
+    let items: Vec<Item> = ITEMS.into_iter().filter(|i| i.offered(&n) && !(*i == Item::Background && s.run_in_background)).collect();
     let done = items.iter().filter(|i| i.is_on(s, &n)).count();
     let cols = if width >= 900. { 2 } else { 1 };
     let mut grid = div().grid().grid_cols(cols).gap_x_4().gap_y_1();
@@ -485,6 +510,11 @@ impl Tip {
                 t!("Aç"),
             ),
             Tip::Dock => (L::PanelBottom, t!("rustyfiles Dock'unu denemek ister misiniz? Görev çubuğunun yerine geçer, tek anahtarla kapanır."), t!("Dene")),
+            Tip::Background => (
+                L::Zap,
+                t!("Arka planda çalışma kapalı, bu yüzden rustyfiles her pencerede sıfırdan başlıyor. Açarsanız klasörler birkaç kat hızlı açılır."),
+                t!("Aç"),
+            ),
         }
     }
 
@@ -495,6 +525,7 @@ impl Tip {
             Tip::Archives => turn(Item::Archives, true, cx),
             Tip::Admin => turn(Item::Admin, true, cx),
             Tip::Dock => turn(Item::Dock, true, cx),
+            Tip::Background => turn(Item::Background, true, cx),
         }
     }
 }

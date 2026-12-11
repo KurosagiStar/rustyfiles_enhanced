@@ -187,7 +187,7 @@ fn label(target: VideoTarget) -> String {
 
 fn target_icon(target: VideoTarget) -> MenuIcon {
     MenuIcon::Lucide(match target {
-        VideoTarget::Mp4H264 | VideoTarget::Mp4Hevc => L::FileVideoCamera,
+        VideoTarget::Mp4H264 | VideoTarget::Mp4Hevc | VideoTarget::Mp4Av1 => L::FileVideoCamera,
         VideoTarget::M4a | VideoTarget::Mp3 | VideoTarget::Wav => L::FileMusic,
         VideoTarget::Gif | VideoTarget::FramePng | VideoTarget::FrameJpeg => L::FileImage,
     })
@@ -251,11 +251,11 @@ fn options_dialog(items: Vec<PathBuf>, target: VideoTarget, window: &mut Window,
     let (check, keep, reset) = crate::convert_defaults::prepare(cx, &key, &[&res, &quality, &fps, &side, &time]);
     let row = |label: &str, options: Vec<SharedString>, selected: &Rc<Cell<usize>>| Choice { label: label.to_string().into(), options, selected: selected.clone() };
     let mut choices = Vec::new();
-    if matches!(target, VideoTarget::Mp4H264 | VideoTarget::Mp4Hevc | VideoTarget::FramePng | VideoTarget::FrameJpeg) {
+    if matches!(target, VideoTarget::Mp4H264 | VideoTarget::Mp4Hevc | VideoTarget::Mp4Av1 | VideoTarget::FramePng | VideoTarget::FrameJpeg) {
         let options = std::iter::once(SharedString::from(t!("Asıl boyut"))).chain(RESOLUTIONS[1..].iter().map(|r| SharedString::from(format!("{r}p")))).collect();
         choices.push(row(&t!("Çözünürlük"), options, &res));
     }
-    if matches!(target, VideoTarget::Mp4H264 | VideoTarget::Mp4Hevc | VideoTarget::M4a | VideoTarget::Mp3 | VideoTarget::FrameJpeg) {
+    if matches!(target, VideoTarget::Mp4H264 | VideoTarget::Mp4Hevc | VideoTarget::Mp4Av1 | VideoTarget::M4a | VideoTarget::Mp3 | VideoTarget::FrameJpeg) {
         choices.push(row(&t!("Kalite"), vec![t!("Düşük").into(), t!("Normal").into(), t!("Yüksek").into()], &quality));
     }
     if target == VideoTarget::Gif {
