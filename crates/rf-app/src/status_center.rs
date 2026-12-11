@@ -1203,6 +1203,7 @@ fn reread_after() -> (impl FnOnce(&mut App) + 'static, Noted) {
     let reread = move |cx: &mut App| {
         let touched = std::mem::take(&mut *touched.lock().unwrap());
         crate::workspace::reread_touched(&touched, cx);
+        crate::workspace::refresh_drives(cx);
     };
     (reread, noted)
 }

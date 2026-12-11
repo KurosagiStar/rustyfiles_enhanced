@@ -479,6 +479,17 @@ pub fn release_paths(paths: &[PathBuf], cx: &mut App) {
     }
 }
 
+/// Refreshes drive free/total space in every open workspace's sidebar and This PC view.
+pub(crate) fn refresh_drives(cx: &mut App) {
+    let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+    for (_, ws) in list {
+        if let Some(ws) = ws.upgrade() {
+            let places = ws.read(cx).places.clone();
+            places.update(cx, |places, cx| places.refresh_drives(cx));
+        }
+    }
+}
+
 /// Updates every open workspace's sidebar Recycle Bin icon state (`full`) when bin contents change.
 pub(crate) fn set_recycle_full(full: bool, cx: &mut App) {
     let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();

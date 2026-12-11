@@ -569,6 +569,24 @@ impl Places {
         }
     }
 
+    /// Re-reads drive free/total space in the background and notifies observers only if something changed.
+    pub fn refresh_drives(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let fresh = cx.background_spawn(async { rf_win::drives::visible_drives() }).await;
+            let _ = this.update(cx, |p, cx| {
+                let changed = p.drives.len() != fresh.len()
+                    || p.drives.iter().zip(&fresh).any(|(a, b)| {
+                        a.root != b.root || a.free != b.free || a.total != b.total || a.label != b.label
+                    });
+                if changed {
+                    p.drives = fresh;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     /// Asks the shell once whether the Recycle Bin holds any items and updates [`Self::recycle_full`].
     pub fn refresh_recycle_icon(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
