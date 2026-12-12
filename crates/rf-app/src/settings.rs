@@ -1416,6 +1416,8 @@ pub struct Settings {
     pub web_search: WebSearch,
     /// Chrome's and Edge's bookmarks are searched too (read on this PC only).
     pub quick_search_bookmarks: bool,
+    /// Maximum file and folder matches shown in HyperSearch (issue 1847).
+    pub quick_search_file_limit: usize,
     /// With nothing typed, HyperSearch lists what was opened lately; off: it shows nothing until something is typed (issue 41:
     /// "Add an option to show/hide recent searches").
     pub quick_search_recent: bool,
@@ -1511,8 +1513,13 @@ pub struct Settings {
     /// Pinned apps that are not running stand in the left island, as launchers; the middle one holds the running apps (off). Issue 137:
     /// "I would like to see apps pinned appearing on the left dock when they are not open".
     pub dock_pins_left: bool,
-    /// The middle island without the Recycle Bin and Downloads (off; a Discord request, 2026-11-28).
+    /// Legacy combined switch migrated into `dock_hide_recycle_bin` and `dock_hide_downloads` on load; kept so older files still read cleanly.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dock_hide_places: bool,
+    /// The middle island without the Recycle Bin (off by default).
+    pub dock_hide_recycle_bin: bool,
+    /// The middle island without the Downloads folder (off by default).
+    pub dock_hide_downloads: bool,
     /// A line between the pinned apps and the running ones that are not pinned (off; the same request).
     pub dock_running_divider: bool,
     /// In our Alt+Tab switcher the card under the pointer becomes the selection, and letting go of Alt goes to it (off: the pointer
@@ -1964,6 +1971,7 @@ impl Default for Settings {
             quick_search_keys: "alt-space".into(),
             web_search: WebSearch::Google,
             quick_search_bookmarks: true,
+            quick_search_file_limit: crate::quick_search::DEFAULT_FILE_RESULT_LIMIT,
             quick_search_recent: true,
             palette_folder_history: true,
             dock_enabled: false,
@@ -2000,6 +2008,8 @@ impl Default for Settings {
             dock_labels: false,
             dock_pins_left: false,
             dock_hide_places: false,
+            dock_hide_recycle_bin: false,
+            dock_hide_downloads: false,
             dock_running_divider: false,
             dock_switcher_hover_selects: false,
             dock_app_badges: false,
@@ -2307,6 +2317,10 @@ const DEFAULT_SIDEBAR_WIDTH: f32 = 232.;
 const DEFAULT_EXPLORER_SIDEBAR_WIDTH: f32 = 366.;
 
 impl Settings {
+    pub(crate) fn quick_search_file_limit(&self) -> usize {
+        self.quick_search_file_limit.clamp(1, crate::quick_search::MAX_FILE_RESULT_LIMIT)
+    }
+
     /// Whether a sidebar section is folded shut (`sidebar_folded`).
     pub(crate) fn sidebar_section_folded(&self, key: &str) -> bool {
         self.sidebar_folded.iter().any(|k| k == key)
@@ -2415,6 +2429,14 @@ impl Settings {
         if !self.restore_session && self.startup == StartupPref::Continue {
             self.startup = StartupPref::NewTab;
             self.restore_session = true;
+        }
+        // older files: "dock_hide_places = true" hid both the Recycle Bin and Downloads together
+        if self.dock_hide_places {
+            if !self.dock_hide_recycle_bin && !self.dock_hide_downloads {
+                self.dock_hide_recycle_bin = true;
+                self.dock_hide_downloads = true;
+            }
+            self.dock_hide_places = false;
         }
         // older files: "sidebar_bin_in_list = true" moves into the single placement choice (PR 847)
         if self.sidebar_bin_in_list {
@@ -2532,7 +2554,7 @@ impl Settings {
         sync_name_index(self.name_index, &self.index_excluded, self.index_hard_drives, &self.index_drives, &self.index_clouds);
         crate::i18n::set(self.language);
         crate::aliases::set(self.folder_aliases.clone());
-        crate::quick_search::set_include_hidden(self.show_hidden);
+        crate::quick_search::set_file_search_options(self.show_hidden, self.quick_search_file_limit());
         rf_win::openrules::set(self.open_rules.clone());
         rf_win::openrules::set_open_alone(self.open_packaged_alone);
         rf_win::shell::set_terminal(&self.terminal_path, &self.terminal_profile);
@@ -2785,6 +2807,22 @@ pub fn update_live(cx: &mut App, f: impl FnOnce(&mut Settings)) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hypersearch_file_result_limit_defaults_and_survives_save_and_load() {
+        let mut settings = super::Settings::parse_lenient("quick_search = true\n").unwrap();
+        assert_eq!(settings.quick_search_file_limit(), 7);
+
+        settings.quick_search_file_limit = 30;
+        let text = toml::to_string_pretty(&settings).unwrap();
+        let mut restored = super::Settings::parse_migrated(&text).unwrap();
+        assert_eq!(restored.quick_search_file_limit(), 30);
+
+        restored.quick_search_file_limit = 0;
+        assert_eq!(restored.quick_search_file_limit(), 1);
+        restored.quick_search_file_limit = usize::MAX;
+        assert_eq!(restored.quick_search_file_limit(), 60);
+    }
+
     /// Issue 1800: an FTP folder pinned to the sidebar came back as `ftp:\...`. The settings file keeps it as it was.
     #[test]
     fn an_ftp_pin_survives_a_save_and_a_load() {
@@ -2826,6 +2864,30 @@ mod tests {
     }
 
     use super::{Settings, SidebarRecyclePlace, ThemePref};
+
+    #[test]
+    fn dock_hide_places_migrates_and_independent_switches_roundtrip() {
+        let def = Settings::parse_migrated("").unwrap();
+        assert!(!def.dock_hide_places && !def.dock_hide_recycle_bin && !def.dock_hide_downloads);
+        let text = toml::to_string(&def).unwrap();
+        assert!(!text.contains("dock_hide_places"));
+
+        // Older settings with the former combined switch hide both places and drop the legacy key.
+        let migrated = Settings::parse_migrated("dock_hide_places = true\n").unwrap();
+        assert!(migrated.dock_hide_recycle_bin && migrated.dock_hide_downloads);
+        assert!(!migrated.dock_hide_places);
+        assert!(!toml::to_string(&migrated).unwrap().contains("dock_hide_places"));
+
+        // Explicit new switch wins over a stale legacy boolean left in the file.
+        let explicit = Settings::parse_migrated("dock_hide_places = true\ndock_hide_recycle_bin = true\ndock_hide_downloads = false\n").unwrap();
+        assert!(explicit.dock_hide_recycle_bin && !explicit.dock_hide_downloads && !explicit.dock_hide_places);
+
+        // Each switch can hide its place independently.
+        let only_bin = Settings::parse_migrated("dock_hide_recycle_bin = true\n").unwrap();
+        assert!(only_bin.dock_hide_recycle_bin && !only_bin.dock_hide_downloads);
+        let only_dl = Settings::parse_migrated("dock_hide_downloads = true\n").unwrap();
+        assert!(!only_dl.dock_hide_recycle_bin && only_dl.dock_hide_downloads);
+    }
 
     #[test]
     fn recycle_bin_placement_defaults_migrates_and_roundtrips() {

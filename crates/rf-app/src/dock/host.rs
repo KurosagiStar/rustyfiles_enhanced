@@ -618,7 +618,7 @@ pub fn right_island_on(mon: MonId, cx: &App) -> Option<Entity<RightIsland>> {
     cx.try_global::<Host>()?.dock(mon)?.right.clone()
 }
 
-/// Every dock's right island (the bell's dot is on all of them).
+/// Every dock's right island (the bell's badge is on all of them).
 pub fn right_islands(cx: &App) -> Vec<Entity<RightIsland>> {
     cx.try_global::<Host>().map(|h| h.docks.iter().filter_map(|d| d.right.clone()).collect()).unwrap_or_default()
 }
@@ -2219,7 +2219,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
         let scale = env.scale;
         publish_env(scale, cx);
     }
-    // the bell's dot follows its setting
+    // the bell's badge follows its setting
     super::notif_state::sync(cx);
     // (read by every island's next look at its backdrop)
     super::backdrop::set_adaptive(cx.global::<Settings>().dock_adaptive_tone);
@@ -2327,6 +2327,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     // (the taskbar's hide may just have been switched: the slow watch would see it too)
     super::corners::refresh(cx);
     super::gaps::on_settings(cx);
+    super::bin_feed::on_settings(cx);
     super::band_backdrop::on_settings(cx);
 }
 
@@ -2604,7 +2605,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     super::panel::init_extra(cx);
     // what the right island's symbols follow all the time (sound, network)
     if let Some(right) = sys_right {
-        // (the bell's dot: a count of the notifications, followed only with the setting on)
+        // (the bell's badge: a count of the notifications, followed only with the setting on)
         super::notif_state::init(right.clone(), cx);
         super::sysstate::start(right, cx);
     }
@@ -2620,8 +2621,8 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     super::corners::start(cx);
     // the room between the islands as a right-click target (nothing runs while the setting is off)
     super::gaps::on_settings(cx);
-    // the Recycle Bin's icon follows the bin
-    super::bin_feed::start(cx);
+    // the Recycle Bin's icon follows the bin (nothing runs while the bin is hidden)
+    super::bin_feed::on_settings(cx);
     // the thin dock first so `ThinHost` is ready before `band_backdrop::start` reads its state (issue 1065)
     super::thin::start(cx);
     // the full-edge backdrop strip behind the Dock (nothing runs while the setting is off)
@@ -2665,7 +2666,10 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         });
     }
     on_message_loop(cx, || match rf_win::shellhost::ready::signal_if_asked() {
-        Ok(true) => log::info!("shell: the guard was told the desktop is ready"),
+        Ok(true) => {
+            crate::shell::timing::mark("the guard was told the desktop is ready");
+            log::info!("shell: the guard was told the desktop is ready")
+        }
         Ok(false) => {}
         Err(e) => log::warn!("shell: the guard could not be told the desktop is ready: {e}"),
     });

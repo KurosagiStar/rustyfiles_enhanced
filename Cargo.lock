@@ -7551,6 +7551,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rf-glass"
+version = "1.2.0"
+dependencies = [
+ "crossbeam-channel",
+ "log",
+ "windows 0.62.2",
+ "windows-collections 0.3.2",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "rf-jxl"
 version = "1.2.0"
 dependencies = [
@@ -7616,6 +7627,7 @@ dependencies = [
  "filmcraft-media",
  "filmcraft-time",
  "rayon",
+ "rf-convert",
  "ureq",
  "windows 0.62.2",
 ]
@@ -7652,6 +7664,7 @@ dependencies = [
  "resvg 0.46.0",
  "rf-convert",
  "rf-core",
+ "rf-glass",
  "rf-shellguard",
  "rf-win",
  "roxmltree 0.20.0",

@@ -174,7 +174,7 @@ pub struct MiddleIsland {
     /// the order.
     last_groups: Vec<(String, Vec<Task>)>,
     /// The Settings › Dock choices the items were last shaped with (see `model::shape`).
-    last_shape: Option<(bool, bool, String)>,
+    last_shape: Option<(bool, bool, bool, String)>,
     last_foreground: isize,
     /// The item a button went down on and where (window units): it becomes a drag when the pointer moves sideways far enough.
     press_at: Option<(usize, f32, f32)>,
@@ -288,7 +288,7 @@ impl MiddleIsland {
         super::own_pins::register(cx.entity().downgrade(), cx);
         // the island's shape follows Settings › Dock (places, ignored apps, the line) at once, not at the next change of the windows
         cx.observe_global::<Settings>(|me: &mut Self, cx| {
-            let shape = cx.try_global::<Settings>().map(|s| (s.dock_hide_places, s.dock_running_divider, s.dock_ignored_apps.clone()));
+            let shape = cx.try_global::<Settings>().map(|s| (s.dock_hide_recycle_bin, s.dock_hide_downloads, s.dock_running_divider, s.dock_ignored_apps.clone()));
             if shape != me.last_shape {
                 me.last_shape = shape;
                 let (groups, foreground) = (me.last_groups.clone(), me.last_foreground);
@@ -305,8 +305,13 @@ impl MiddleIsland {
             }
         })
         .detach();
-        // until the first refresh is done the dock shows what it always has: the two places
-        me.items = model::merge(&[], Vec::new(), 0);
+        // until the first refresh is done the dock shows the unhidden places so a hidden one does not flash at start-up
+        let mut initial = model::merge(&[], Vec::new(), 0);
+        if let Some(s) = cx.try_global::<Settings>() {
+            let hidden = model::HiddenPlaces { recycle_bin: s.dock_hide_recycle_bin, downloads: s.dock_hide_downloads };
+            initial = model::shape(initial, hidden, &s.dock_ignored_apps, s.dock_running_divider);
+        }
+        me.items = initial;
         me.feel_keys = feel_keys(&me.items);
         me.slots = model::slots(&me.items);
         me.icon_srcs = icon_sources(&me.items);
@@ -375,7 +380,8 @@ impl MiddleIsland {
         let mut items = model::merge(&self.pins, groups, foreground);
         // what the user left out of the island or wants a line in (Settings › Dock)
         if let Some(s) = cx.try_global::<Settings>() {
-            items = model::shape(items, s.dock_hide_places, &s.dock_ignored_apps, s.dock_running_divider);
+            let hidden = model::HiddenPlaces { recycle_bin: s.dock_hide_recycle_bin, downloads: s.dock_hide_downloads };
+            items = model::shape(items, hidden, &s.dock_ignored_apps, s.dock_running_divider);
         }
         // the pinned apps that are not running go to the left island when the setting says so (the home dock's only)
         let left = if self.mon.is_home() && cx.try_global::<Settings>().is_some_and(|s| s.dock_pins_left) { take_idle_pins(&mut items) } else { Vec::new() };
@@ -866,16 +872,20 @@ impl MiddleIsland {
         if !cx.global::<Settings>().dock_app_menu {
             return;
         }
-        // the Recycle Bin's own menu: open, put back the last one, empty (discussion 1439)
-        if let (Some(DockItem::Place(rf_win::dock::Place::RecycleBin)), Some(anchor_x)) = (self.items.get(ix), self.icon_anchor_x(ix, cx)) {
+        // the Recycle Bin's and Downloads' own menus (open, hide this icon, and restore/empty for the Recycle Bin; discussion 1439)
+        if let (Some(DockItem::Place(place)), Some(anchor_x)) = (self.items.get(ix), self.icon_anchor_x(ix, cx)) {
             if !host::claim_active(self.mon, cx) {
                 super::panel::close(rf_win::dock::panel::CloseCause::ClickOutside, cx);
                 host::force_active(self.mon, cx);
             }
+            let spot = match place {
+                Place::RecycleBin => super::island_menu::Spot::RecycleBin,
+                Place::Downloads => super::island_menu::Spot::Downloads,
+            };
             super::island_menu::open(
                 super::island_menu::MenuRequest {
                     kind: host::Kind::Middle,
-                    spot: super::island_menu::Spot::RecycleBin,
+                    spot,
                     mon: self.mon,
                     offered: Vec::new(),
                     tray: false,

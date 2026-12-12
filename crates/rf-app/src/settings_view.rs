@@ -1422,6 +1422,13 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
         _ => t!("Değiştirmek için tıklayıp yeni tuşlara basın"),
     };
     let warn = s.quick_search && crate::quick_search::problem().is_some();
+    let file_limit = s.quick_search_file_limit();
+    let mut file_limits = vec![crate::quick_search::DEFAULT_FILE_RESULT_LIMIT, 15, 30, crate::quick_search::MAX_FILE_RESULT_LIMIT];
+    // Show a value chosen in settings.toml even when it is not one of the presets.
+    if !file_limits.contains(&file_limit) {
+        file_limits.push(file_limit);
+        file_limits.sort_unstable();
+    }
     let pill = div()
         .id("qs-keys")
         .px_3()
@@ -1453,6 +1460,19 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             sw("quick-search", p, s.quick_search, |s, v| s.quick_search = v),
         ),
         card(p, L::Keyboard, t!("Kısayol"), Some(keys_desc), pill),
+        card(
+            p,
+            L::FolderSearch,
+            t!("Dosya ve klasör sonuç sınırı"),
+            None,
+            dropdown(
+                "qs-file-limit",
+                p,
+                file_limit,
+                file_limits.into_iter().map(|n| (n, n.to_string())).collect(),
+                |s, v| s.quick_search_file_limit = v,
+            ),
+        ),
         card(
             p,
             L::Globe,
@@ -5331,6 +5351,10 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 if on {
                     if let Err(e) = rf_win::shell_switch::set(&guard, false) {
                         log::warn!("shell switch off: {e}");
+                    }
+                    // the user's own bare-desktop colour back in the registry (see rf-win's `desktop_colour`)
+                    if let Some(dir) = crate::settings::app_dir() {
+                        std::thread::spawn(move || rf_win::desktop_colour::give_back(&dir));
                     }
                     window.refresh();
                     return;

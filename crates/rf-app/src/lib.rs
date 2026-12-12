@@ -61,6 +61,7 @@ mod icons;
 mod icon_theme;
 mod keymap_editor;
 mod last_window;
+mod launch_prefetch;
 mod logfile;
 mod layouts;
 pub mod look;
@@ -703,6 +704,7 @@ pub(crate) fn start_mark(step: &str) {
 
 pub fn main() {
     start_mark("main");
+    shell::timing::mark("main");
     wait_for_the_old_one();
     // Not in the installation folder: the updater renames it, and Windows refuses while it is a working directory of this process
     // or of anything this process starts (`rf_win::ownfolder`). Before everything else, so that every child inherits the way out.
@@ -786,6 +788,13 @@ pub fn main() {
             if started { "started" } else { "not started here (off, running already, or a side process)" },
             rf_win::process_age_ms()
         );
+    }
+
+    // rustyfiles is this session's shell but its guard is gone (an update ends it): started again first (see `shell::lost_guard`).
+    // Only a start the user means (Velopack starts the app with no argument): never the background start, which a guard (or
+    // Explorer) makes, and never a test copy.
+    if std::env::var_os("RUSTYFILES_CONFIG_DIR").is_none() && std::env::var_os("RUSTYFILES_MULTI_INSTANCE").is_none() && !std::env::args().nth(1).is_some_and(|a| a.starts_with("--")) {
+        std::thread::spawn(shell::lost_guard::restart_if_lost);
     }
 
     // As default file manager we also receive shell namespaces (Control Panel = "::{…}") and
@@ -1061,7 +1070,7 @@ pub fn main() {
     } else {
         // rustyfiles runs as administrator and this launch does not: the two cannot talk, and this one ran on as a second instance
         // with its own DirectLook, left behind on every such launch (issue 1732). It says so when a window was asked for, and ends.
-        if rf_win::single_instance::runs_elevated_elsewhere(&rf_win::single_instance::instance_name()) {
+        let leave_to_elevated = || {
             log::warn!("main: rustyfiles already runs as administrator and cannot be reached from this process; this one ends");
             if !background_start && !no_window {
                 crate::i18n::set(settings::Settings::load().language);
@@ -1070,6 +1079,9 @@ pub fn main() {
                     t!("rustyfiles zaten yönetici olarak çalışıyor ve normal açılan bir rustyfiles ona ulaşamıyor. O pencereyi kullanın ya da onu kapatıp rustyfiles'ı yeniden açın."),
                 );
             }
+        };
+        if rf_win::single_instance::runs_elevated_elsewhere(&rf_win::single_instance::instance_name()) {
+            leave_to_elevated();
             return;
         }
         // (the hand-over waits for the running instance's answer, and shows the folder here when that one is leaving: see rf_win::handover)
@@ -1082,6 +1094,12 @@ pub fn main() {
                 for folder in &more_folders {
                     rf_win::handover::send_followup(folder);
                 }
+                return;
+            }
+            // the hand-over found nobody to talk to: an elevated copy that the mutex did not give away is looked for among the
+            // processes (only here, so a launch that hands over pays nothing for it; issue 1732)
+            rf_win::single_instance::Role::Primary(_) if rf_win::single_instance::elevated_copy_runs() => {
+                leave_to_elevated();
                 return;
             }
             rf_win::single_instance::Role::Primary(guard) => Some(guard),
